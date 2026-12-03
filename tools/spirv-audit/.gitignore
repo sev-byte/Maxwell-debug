@@ -1,0 +1,8 @@
+# Local captures and generated audit output; never commit user shader binaries.
+*.spv
+*.spvasm
+*.reader.txt
+*.audit.txt
+*.provenance.json
+__pycache__/
+*.py[cod]
