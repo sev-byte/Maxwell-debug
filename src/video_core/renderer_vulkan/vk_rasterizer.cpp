@@ -939,38 +939,45 @@ void RasterizerVulkan::CaptureSkyrimConstantBuffers(u64 draw_sequence, bool is_3
         return;
     }
 
-    // The two shader gates deliberately capture different CB sets in one run.
     static constexpr std::array<u32, 5> slots_331f{1, 3, 4, 5, 15};
     static constexpr std::array<u32, 2> slots_d51{5, 14};
     static constexpr std::array<u32, 3> cb2_handle_offsets{0x20, 0x28, 0x90};
     constexpr u32 MAX_CAPTURE_SIZE = 8 * 1024 * 1024;
-    const auto& capture_slots = is_331f ? slots_331f : slots_d51;
+
+    const auto capture_slot = [&](size_t stage, u32 index) {
+        const auto& binding = skyrim_uniform_buffers[stage][index];
+        if (!binding.enabled) {
+            return;
+        }
+
+        const u32 capture_size = index == 1 ? std::min(binding.size, 32U) : binding.size;
+        std::vector<u8> bytes;
+        bool read_ok = false;
+        if (capture_size != 0 && capture_size <= MAX_CAPTURE_SIZE) {
+            bytes.resize(capture_size);
+            gpu_memory->ReadBlock(binding.gpu_address, bytes.data(), capture_size);
+            read_ok = true; // ReadBlock has no status return; this means the read was attempted.
+        }
+        GPU::Logging::GPULogger::GetInstance().LogSkyrimConstantBufferSnapshot(
+            draw_sequence, stage, index, binding.gpu_address, binding.size, capture_size,
+            binding.generation, bytes, read_ok);
+
+        // Only the exact 331f fragment has this loop. CB5's entire bound range,
+        // including the raw 224 bytes for vectors 16-29, is retained above.
+        if (is_331f && stage == 4 && index == 5 && read_ok) {
+            GPU::Logging::GPULogger::GetInstance().LogSkyrim331fCB5DerivedSlots(
+                draw_sequence, binding.gpu_address, binding.size, bytes);
+        }
+    };
 
     for (size_t stage = 0; stage < skyrim_uniform_buffers.size(); ++stage) {
-        for (const u32 index : capture_slots) {
-            const auto& binding = skyrim_uniform_buffers[stage][index];
-            if (!binding.enabled) {
-                continue;
+        if (is_331f) {
+            for (const u32 index : slots_331f) {
+                capture_slot(stage, index);
             }
-
-            const u32 capture_size = index == 1 ? std::min(binding.size, 32U) : binding.size;
-            std::vector<u8> bytes;
-            bool read_ok = false;
-            if (capture_size != 0 && capture_size <= MAX_CAPTURE_SIZE) {
-                bytes.resize(capture_size);
-                gpu_memory->ReadBlock(binding.gpu_address, bytes.data(), capture_size);
-                read_ok = true; // ReadBlock has no status return; this means the read was attempted.
-            }
-            GPU::Logging::GPULogger::GetInstance().LogSkyrimConstantBufferSnapshot(
-                draw_sequence, stage, index, binding.gpu_address, binding.size, capture_size,
-                binding.generation, bytes, read_ok);
-
-            // The four-trip structure belongs only to the exact 331f fragment,
-            // and only to its fragment-stage CB5 binding. The raw CB5 payload
-            // remains the complete bound range; this adds lane-correct fields.
-            if (is_331f && stage == 4 && index == 5 && read_ok) {
-                GPU::Logging::GPULogger::GetInstance().LogSkyrim331fCB5DerivedSlots(
-                    draw_sequence, binding.gpu_address, binding.size, bytes);
+        } else {
+            for (const u32 index : slots_d51) {
+                capture_slot(stage, index);
             }
         }
 
@@ -997,7 +1004,7 @@ void RasterizerVulkan::CaptureSkyrimConstantBuffers(u64 draw_sequence, bool is_3
     }
 }
 
-void RasterizerVulkan::BindGraphicsUniformBuffer(size_t stage, u32 index, GPUVAddr gpu_addr,void RasterizerVulkan::BindGraphicsUniformBuffer(size_t stage, u32 index, GPUVAddr gpu_addr,
+void RasterizerVulkan::BindGraphicsUniformBuffer(size_t stage, u32 index, GPUVAddr gpu_addr,
                                                  u32 size) {
     buffer_cache.BindGraphicsUniformBuffer(stage, index, gpu_addr, size);
     if (stage < skyrim_uniform_buffers.size() &&
@@ -1008,53 +1015,9 @@ void RasterizerVulkan::BindGraphicsUniformBuffer(size_t stage, u32 index, GPUVAd
         binding.generation = ++skyrim_uniform_buffer_binding_generation;
         binding.enabled = true;
     }
-    if (!GPU::Logging::IsActive()) {
-        return;
-    }
-
-    const auto* current_pipeline = pipeline_cache.CurrentGraphicsPipeline();
-    const std::array<u64, 6> shader_hashes = current_pipeline
-        ? current_pipeline->ShaderHashes()
-        : std::array<u64, 6>{};
-    // Retain the earlier bind-time snapshots for the original emissive investigation.
-    const bool main_scene_pipeline =
-        shader_hashes[1] == 0xa71664c0a2643d30ULL &&
-        (shader_hashes[5] == 0x331f0de4dc79b7baULL ||
-         shader_hashes[5] == 0x58484bdeb060359cULL);
-    const bool capture_slot = index == 5 || index == 15 ||
-                              (main_scene_pipeline &&
-                               (index == 1 || index == 3 || index == 4));
-    if (!capture_slot) {
-        return;
-    }
-
-    if (main_scene_pipeline && index == 1) {
-        static std::mutex cb1_capture_mutex;
-        static std::unordered_map<GPUVAddr, std::chrono::steady_clock::time_point>
-            last_cb1_capture;
-        const auto now = std::chrono::steady_clock::now();
-        std::lock_guard lock(cb1_capture_mutex);
-        const auto it = last_cb1_capture.find(gpu_addr);
-        if (it != last_cb1_capture.end() &&
-            now - it->second < std::chrono::milliseconds(75)) {
-            return;
-        }
-        last_cb1_capture[gpu_addr] = now;
-    }
-
-    std::vector<u8> bytes;
-    bool read_ok = false;
-    const u32 max_capture_size = (main_scene_pipeline && index == 1) ? 65536 : 4096;
-    if (size != 0 && size <= max_capture_size) {
-        bytes.resize(size);
-        gpu_memory->ReadBlock(gpu_addr, bytes.data(), size);
-        read_ok = true; // ReadBlock has no status return; this means the read was attempted.
-    }
-    GPU::Logging::GPULogger::GetInstance().LogSkyrimConstantBuffer(
-        stage, index, gpu_addr, size, bytes, read_ok, shader_hashes);
 }
 
-void Vulkan::RasterizerVulkan::DisableGraphicsUniformBuffer(size_t stage, u32 index) {
+void Vulkan::RasterizerVulkan::DisableGraphicsUniformBuffer(size_t stage, u32 index) {void Vulkan::RasterizerVulkan::DisableGraphicsUniformBuffer(size_t stage, u32 index) {
     buffer_cache.DisableGraphicsUniformBuffer(stage, index);
     if (stage < skyrim_uniform_buffers.size() &&
         index < skyrim_uniform_buffers[stage].size()) {
