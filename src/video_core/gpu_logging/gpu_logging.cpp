@@ -383,7 +383,7 @@ void GPULogger::LogSkyrimConstantBufferSnapshot(
     WriteToLog(fmt::format(
         "[{}] [SkyrimCBDraw] wall_ms={} draw_seq={} stage={} slot={} gpu_va={:#x} "
         "bound_size={} capture_size={} binding_generation={} read={} payload_hash={:#x} "
-        "payload_id={}\\n",
+        "payload_id={}\n",
         FormatTimestamp(mono), wall, draw_sequence, stage, index, gpu_address, bound_size,
         capture_size, binding_generation, read_ok ? "attempted" : "skipped", content_hash,
         payload_id));
@@ -404,7 +404,7 @@ void GPULogger::LogSkyrimConstantBufferSnapshot(
             payload_entry.push_back(hex[byte >> 4]);
             payload_entry.push_back(hex[byte & 0x0f]);
         }
-        payload_entry.push_back('\\n');
+        payload_entry.push_back('\n');
         WriteToLog(payload_entry);
     }
     FlushSkyrimCaptureIfNeeded();
