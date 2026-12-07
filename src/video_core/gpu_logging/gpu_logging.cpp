@@ -354,7 +354,63 @@ void GPULogger::LogSkyrimConstantBuffer(size_t stage, u32 index, u64 gpu_address
     }
     entry.push_back('\n');
     WriteToLog(entry);
-(u64 shader_hash, u32 index,
+    FlushSkyrimCaptureIfNeeded();
+}
+
+void GPULogger::LogSkyrimConstantBufferSnapshot(
+    u64 draw_sequence, size_t stage, u32 index, u64 gpu_address, u32 bound_size,
+    u32 capture_size, u64 binding_generation, std::span<const u8> data, bool read_ok) {
+    if (!GPU::Logging::IsActive()) {
+        return;
+    }
+
+    u64 content_hash = 14695981039346656037ULL;
+    if (read_ok) {
+        for (const u8 byte : data) {
+            content_hash ^= byte;
+            content_hash *= 1099511628211ULL;
+        }
+    }
+
+    const std::string payload_id = fmt::format(
+        "stage={}:slot={}:gpu_va={:#x}:bound={}:capture={}:bind_gen={}:hash={:#x}",
+        stage, index, gpu_address, bound_size, capture_size, binding_generation, content_hash);
+    const auto mono = std::chrono::duration_cast<std::chrono::microseconds>(
+        std::chrono::steady_clock::now().time_since_epoch());
+    const auto wall = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+
+    WriteToLog(fmt::format(
+        "[{}] [SkyrimCBDraw] wall_ms={} draw_seq={} stage={} slot={} gpu_va={:#x} "
+        "bound_size={} capture_size={} binding_generation={} read={} payload_hash={:#x} "
+        "payload_id={}\\n",
+        FormatTimestamp(mono), wall, draw_sequence, stage, index, gpu_address, bound_size,
+        capture_size, binding_generation, read_ok ? "attempted" : "skipped", content_hash,
+        payload_id));
+
+    bool write_payload = false;
+    if (read_ok) {
+        static std::mutex payload_mutex;
+        static std::unordered_set<std::string> emitted_payloads;
+        std::scoped_lock lock{payload_mutex};
+        write_payload = emitted_payloads.insert(payload_id).second;
+    }
+    if (write_payload) {
+        std::string payload_entry = fmt::format(
+            "[{}] [SkyrimCBPayload] payload_id={} bytes=",
+            FormatTimestamp(mono), payload_id);
+        constexpr char hex[] = "0123456789abcdef";
+        for (const u8 byte : data) {
+            payload_entry.push_back(hex[byte >> 4]);
+            payload_entry.push_back(hex[byte & 0x0f]);
+        }
+        payload_entry.push_back('\\n');
+        WriteToLog(payload_entry);
+    }
+    FlushSkyrimCaptureIfNeeded();
+}
+
+void GPULogger::LogSkyrimComputeConstantBuffer(u64 shader_hash, u32 index,
                                                u64 gpu_address, u32 size,
                                                std::span<const u8> data, bool read_ok) {
     if (!GPU::Logging::IsActive()) {

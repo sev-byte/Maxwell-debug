@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <cstdint>
 #include <iostream>
 #include <mutex>
 #include <span>
@@ -606,7 +607,7 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
         }
     }
 
-    VideoCommon::ImageViewInOut* texture_buffer_it{views.data()};    VideoCommon::ImageViewInOut* texture_buffer_it{views.data()};
+    VideoCommon::ImageViewInOut* texture_buffer_it{views.data()};
     const auto bind_stage_info{[&](size_t stage) LAMBDA_FORCEINLINE {
         size_t index{};
         const auto add_buffer{[&](const auto& desc) {
