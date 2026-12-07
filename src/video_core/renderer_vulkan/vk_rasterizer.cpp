@@ -865,6 +865,7 @@ void RasterizerVulkan::Query(GPUVAddr gpu_addr, VideoCommon::QueryType type,
 }
 
 void RasterizerVulkan::CaptureSkyrimConstantBuffers(u64 draw_sequence) {
+    // Build A v5: sample the active guest CB bindings at every selected draw.
     if (!GPU::Logging::IsActive()) {
         return;
     }
