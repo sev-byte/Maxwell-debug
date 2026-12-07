@@ -231,6 +231,12 @@ object NativeLibrary {
 
     external fun logSettings()
 
+    /** Returns whether the GPU logger is active for the diagnostic mark control. */
+    external fun isSkyrimCaptureActive(): Boolean
+
+    /** Writes a shared frame/draw anchor into the GPU log. */
+    external fun markSkyrimCapture()
+
     external fun refreshThreadPolicies()
 
     external fun GetDebugKnobAt(index: Int): Boolean

@@ -75,6 +75,31 @@ class InputOverlay(context: Context, attrs: AttributeSet?) :
         strokeWidth = 1f
         style = Paint.Style.STROKE
     }
+    private val captureMarkRect = Rect()
+    private var captureMarkPointerId: Int? = null
+    private val captureMarkBackgroundPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.rgb(150, 35, 35)
+        style = Paint.Style.FILL
+    }
+    private val captureMarkTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        textAlign = Paint.Align.CENTER
+        isFakeBoldText = true
+    }
+
+    private fun updateCaptureMarkBounds() {
+        val density = resources.displayMetrics.density
+        val widthPx = (68 * density).toInt()
+        val heightPx = (38 * density).toInt()
+        val marginPx = (16 * density).toInt()
+        captureMarkRect.set(
+            width - widthPx - marginPx,
+            marginPx,
+            width - marginPx,
+            marginPx + heightPx
+        )
+        captureMarkTextPaint.textSize = 13 * density
+    }
 
     private lateinit var windowInsets: WindowInsets
 
@@ -182,6 +207,23 @@ class InputOverlay(context: Context, attrs: AttributeSet?) :
         for (joystick in overlayJoysticks) {
             joystick.draw(canvas)
         }
+
+        // Available only while GPU logging is active; it does not consume a game button.
+        if (!inEditMode && NativeLibrary.isSkyrimCaptureActive()) {
+            updateCaptureMarkBounds()
+            canvas.drawRoundRect(
+                captureMarkRect.left.toFloat(),
+                captureMarkRect.top.toFloat(),
+                captureMarkRect.right.toFloat(),
+                captureMarkRect.bottom.toFloat(),
+                8 * resources.displayMetrics.density,
+                8 * resources.displayMetrics.density,
+                captureMarkBackgroundPaint
+            )
+            val textY = captureMarkRect.exactCenterY() -
+                (captureMarkTextPaint.ascent() + captureMarkTextPaint.descent()) / 2
+            canvas.drawText("MARK", captureMarkRect.exactCenterX(), textY, captureMarkTextPaint)
+        }
     }
 
     private fun forwardCommittedText(text: CharSequence) {
@@ -230,6 +272,9 @@ class InputOverlay(context: Context, attrs: AttributeSet?) :
 
         if (inEditMode) {
             return onTouchWhileEditing(event)
+        }
+        if (handleCaptureMarkTouch(event)) {
+            return true
         }
 
         var shouldUpdateView = false
@@ -335,6 +380,57 @@ class InputOverlay(context: Context, attrs: AttributeSet?) :
             NativeInput.onTouchReleased(pointerId)
         }
 
+        return true
+    }
+
+    private fun handleCaptureMarkTouch(event: MotionEvent): Boolean {
+        val capturedPointer = captureMarkPointerId
+        if (capturedPointer != null) {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_MOVE -> return true
+                MotionEvent.ACTION_UP,
+                MotionEvent.ACTION_POINTER_UP -> {
+                    val index = event.actionIndex
+                    if (event.getPointerId(index) == capturedPointer) {
+                        val x = event.getX(index).toInt()
+                        val y = event.getY(index).toInt()
+                        if (NativeLibrary.isSkyrimCaptureActive() && captureMarkRect.contains(x, y)) {
+                            NativeLibrary.markSkyrimCapture()
+                            performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                        }
+                        captureMarkPointerId = null
+                        invalidate()
+                        return true
+                    }
+                    return true
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    captureMarkPointerId = null
+                    invalidate()
+                    return true
+                }
+                else -> return true
+            }
+        }
+
+        if (!NativeLibrary.isSkyrimCaptureActive()) {
+            return false
+        }
+        if (event.actionMasked != MotionEvent.ACTION_DOWN &&
+            event.actionMasked != MotionEvent.ACTION_POINTER_DOWN) {
+            return false
+        }
+
+        updateCaptureMarkBounds()
+        val index = event.actionIndex
+        val x = event.getX(index).toInt()
+        val y = event.getY(index).toInt()
+        if (!captureMarkRect.contains(x, y)) {
+            return false
+        }
+
+        captureMarkPointerId = event.getPointerId(index)
+        invalidate()
         return true
     }
 

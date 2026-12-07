@@ -101,6 +101,7 @@ extern "C" {
 #include "video_core/vulkan_common/vulkan_instance.h"
 #include "video_core/vulkan_common/vulkan_surface.h"
 #include "video_core/shader_notify.h"
+#include "video_core/gpu_logging/gpu_logging.h"
 #include "network/announce_multiplayer_session.h"
 
 #define jconst [[maybe_unused]] const auto
@@ -1324,6 +1325,16 @@ void Java_org_yuzu_yuzu_1emu_NativeLibrary_applySettings(JNIEnv* env, jobject jo
 
 void Java_org_yuzu_yuzu_1emu_NativeLibrary_logSettings(JNIEnv* env, jobject jobj) {
     Settings::LogSettings();
+}
+
+jboolean Java_org_yuzu_yuzu_1emu_NativeLibrary_isSkyrimCaptureActive(
+    JNIEnv* env, jobject jobj) {
+    return GPU::Logging::IsActive() ? JNI_TRUE : JNI_FALSE;
+}
+
+void Java_org_yuzu_yuzu_1emu_NativeLibrary_markSkyrimCapture(
+    JNIEnv* env, jobject jobj) {
+    GPU::Logging::GPULogger::GetInstance().LogSkyrimCaptureMark();
 }
 
 void Java_org_yuzu_yuzu_1emu_NativeLibrary_refreshThreadPolicies(JNIEnv* env, jobject jobj) {
