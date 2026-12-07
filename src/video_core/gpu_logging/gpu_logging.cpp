@@ -525,7 +525,12 @@ void GPULogger::LogSkyrimCaptureMark() {
     WriteToLog(fmt::format(
         "[{}] [SkyrimMark] wall_ms={} mark_id={} frame_id={} last_draw_seq={}\n",
         FormatTimestamp(mono), wall, mark_id, frame_id, last_draw_sequence));
-    FlushSkyrimCaptureIfNeeded();
+    // A user mark is a session boundary; persist it immediately rather than
+    // waiting for the periodic 32-event flush threshold.
+    std::lock_guard lock(file_mutex);
+    if (gpu_log_file && gpu_log_file->IsOpen()) {
+        gpu_log_file->Flush();
+    }
 }
 
 void GPULogger::LogSkyrimComputeConstantBuffer(u64 shader_hash, u32 index,

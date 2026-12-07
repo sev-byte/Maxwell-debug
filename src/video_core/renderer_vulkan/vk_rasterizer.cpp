@@ -374,7 +374,7 @@ void RasterizerVulkan::Draw(bool is_indexed, u32 instance_count) {
         const bool capture_skyrim_draw = capture_331f || capture_d51;
 
         const auto log_draw = [this, current_pipeline, &draw_state, shader_hashes,
-                               capture_skyrim_draw](const DrawParams& params) {
+                               capture_331f, capture_skyrim_draw](const DrawParams& params) {
             if (capture_skyrim_draw) {
                 const u64 draw_sequence = current_pipeline->SkyrimDrawSequence();
                 CaptureSkyrimConstantBuffers(draw_sequence, capture_331f);

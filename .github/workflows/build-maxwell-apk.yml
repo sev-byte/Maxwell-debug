@@ -1,4 +1,4 @@
-name: Build A v5 Static Comparison APK
+name: Build A v6 Dual-Gate Capture APK
 
 on:
   workflow_dispatch:
@@ -9,6 +9,7 @@ on:
       - skyrim-stable-30hz-cadence
       - skyrim-chandelier-wall-sconce-test
       - skyrim-build-a-v5-static-capture
+      - skyrim-build-a-v6-dual-gate-capture
     paths:
       - 'CMakeLists.txt'
       - 'externals/**'
@@ -71,7 +72,7 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: eden-build-a-v5-static-capture-arm64
+          name: eden-build-a-v6-dual-gate-capture-arm64
           path: src/android/app/build/outputs/apk/mainline/release/*.apk
           if-no-files-found: error
           retention-days: 14
