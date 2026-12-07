@@ -164,7 +164,7 @@ private:
         bool enabled{};
     };
 
-    void CaptureSkyrimConstantBuffers(u64 draw_sequence);
+    void CaptureSkyrimConstantBuffers(u64 draw_sequence, bool is_331f);
 
     /// A stretch of a draw whose vertices all carry the same texture handle.
     struct AttributeHandleRun {

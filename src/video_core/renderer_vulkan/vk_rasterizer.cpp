@@ -48,13 +48,19 @@
 namespace Vulkan {
 
 namespace {
+bool IsSkyrim331fCapturePipeline(const std::array<u64, 6>& shader_hashes) noexcept {
+    return shader_hashes[1] == 0xa71664c0a2643d30ULL &&
+           shader_hashes[5] == 0x331f0de4dc79b7baULL;
+}
+
+bool IsSkyrimD51CapturePipeline(const std::array<u64, 6>& shader_hashes) noexcept {
+    return shader_hashes[1] == 0x23b2024b1d37cbf9ULL &&
+           shader_hashes[5] == 0xd51dd8e22a73bdd4ULL;
+}
+
 bool IsSkyrimCapturePipeline(const std::array<u64, 6>& shader_hashes) noexcept {
-    const bool shared_pair = shader_hashes[1] == 0x23b2024b1d37cbf9ULL &&
-                             shader_hashes[5] == 0xd51dd8e22a73bdd4ULL;
-    const bool emissive_pair = shader_hashes[1] == 0xa71664c0a2643d30ULL &&
-                               (shader_hashes[5] == 0x331f0de4dc79b7baULL ||
-                                shader_hashes[5] == 0x58484bdeb060359cULL);
-    return shared_pair || emissive_pair;
+    return IsSkyrim331fCapturePipeline(shader_hashes) ||
+           IsSkyrimD51CapturePipeline(shader_hashes);
 }
 } // namespace
 
@@ -361,14 +367,17 @@ void RasterizerVulkan::Draw(bool is_indexed, u32 instance_count) {
         const std::array<u64, 6> shader_hashes = current_pipeline
             ? current_pipeline->ShaderHashes()
             : std::array<u64, 6>{};
-        const bool capture_skyrim_draw =
-            current_pipeline && IsSkyrimCapturePipeline(shader_hashes);
+        const bool capture_331f = current_pipeline &&
+            IsSkyrim331fCapturePipeline(shader_hashes);
+        const bool capture_d51 = current_pipeline &&
+            IsSkyrimD51CapturePipeline(shader_hashes);
+        const bool capture_skyrim_draw = capture_331f || capture_d51;
 
         const auto log_draw = [this, current_pipeline, &draw_state, shader_hashes,
                                capture_skyrim_draw](const DrawParams& params) {
             if (capture_skyrim_draw) {
                 const u64 draw_sequence = current_pipeline->SkyrimDrawSequence();
-                CaptureSkyrimConstantBuffers(draw_sequence);
+                CaptureSkyrimConstantBuffers(draw_sequence, capture_331f);
 
                 const auto& pipeline_key = current_pipeline->CacheKey();
                 const auto* key_bytes = reinterpret_cast<const u8*>(&pipeline_key);
@@ -381,13 +390,16 @@ void RasterizerVulkan::Draw(bool is_indexed, u32 instance_count) {
                 }
 
                 std::string draw_resources = fmt::format(
-                    "draw_seq={} scheduler_tick={} frame_id=unavailable segment=unmarked "
+                    "draw_seq={} frame_id={} capture_gate={} scheduler_tick={} segment=unmarked "
                     "topology={} pipeline_key_hash={:#x} pipeline_key_size={} "
                     "pipeline_key_hex={} vk_pipeline={:#x} vk_pipeline_layout={:#x} "
                     "vk_descriptor_set_layout={:#x} uses_descriptor_buffer={} "
                     "uses_push_descriptor={} descriptor_buffer_generation={} "
                     "descriptor_buffer_offset={} descriptor_buffer_chunk={}",
-                    draw_sequence, scheduler.CurrentTick(), static_cast<u32>(draw_state.topology),
+                    draw_sequence,
+                    GPU::Logging::GPULogger::GetInstance().CurrentSkyrimCaptureFrame(),
+                    capture_331f ? "331f" : "d51",
+                    scheduler.CurrentTick(), static_cast<u32>(draw_state.topology),
                     pipeline_key.Hash(), pipeline_key.Size(), pipeline_key_hex,
                     current_pipeline->NativePipelineHandle(),
                     current_pipeline->NativePipelineLayoutHandle(),
@@ -413,6 +425,35 @@ void RasterizerVulkan::Draw(bool is_indexed, u32 instance_count) {
                         stream_index, static_cast<u32>(stream.stride.Value()),
                         stream_index, stream.frequency);
                 }
+                // Mesh/geometry key is a deterministic fingerprint of guest VB/IB
+                // addresses, ranges, strides and this draw's indexed range. It is not
+                // an inferred NIF name or host-allocation identifier.
+                u64 mesh_key = 14695981039346656037ULL;
+                const auto mix_mesh_key = [&mesh_key](u64 value) {
+                    for (size_t byte = 0; byte < sizeof(value); ++byte) {
+                        mesh_key ^= static_cast<u8>((value >> (byte * 8)) & 0xFF);
+                        mesh_key *= 1099511628211ULL;
+                    }
+                };
+                for (size_t stream_index = 0; stream_index < regs.vertex_streams.size();
+                     ++stream_index) {
+                    const auto& stream = regs.vertex_streams[stream_index];
+                    if (!stream.IsEnabled()) {
+                        continue;
+                    }
+                    mix_mesh_key(stream_index);
+                    mix_mesh_key(stream.Address());
+                    mix_mesh_key(regs.vertex_stream_limits[stream_index].Address());
+                    mix_mesh_key(stream.stride.Value());
+                    mix_mesh_key(stream.frequency);
+                }
+                mix_mesh_key(params.is_indexed);
+                mix_mesh_key(params.num_vertices);
+                mix_mesh_key(params.num_instances);
+                mix_mesh_key(params.first_index);
+                mix_mesh_key(params.base_vertex);
+                mix_mesh_key(params.base_instance);
+
                 if (params.is_indexed) {
                     const auto& index_buffer = draw_state.index_buffer;
                     draw_resources += fmt::format(
@@ -422,7 +463,15 @@ void RasterizerVulkan::Draw(bool is_indexed, u32 instance_count) {
                         index_buffer.IndexStart(), static_cast<u32>(index_buffer.format),
                         index_buffer.count, index_buffer.first,
                         index_buffer.FormatSizeInBytes());
+                    mix_mesh_key(index_buffer.StartAddress());
+                    mix_mesh_key(index_buffer.EndAddress());
+                    mix_mesh_key(index_buffer.IndexStart());
+                    mix_mesh_key(static_cast<u32>(index_buffer.format));
+                    mix_mesh_key(index_buffer.count);
+                    mix_mesh_key(index_buffer.first);
                 }
+                draw_resources += fmt::format(
+                    " mesh_key={:#x} mesh_identity=guest_geometry_key", mesh_key);
                 GPU::Logging::GPULogger::GetInstance().LogSkyrimDraw(
                     draw_sequence,
                     fmt::format("indexed={} vertices={} instances={} first_index={} base_vertex={} "
@@ -497,6 +546,27 @@ void RasterizerVulkan::DrawIndirect() {
         const auto indirect_buffer = buffer_cache.GetDrawIndirectBuffer();
         const auto& buffer = indirect_buffer.first;
         const auto& offset = indirect_buffer.second;
+        const auto* current_pipeline = pipeline_cache.CurrentGraphicsPipeline();
+        if (current_pipeline) {
+            const auto shader_hashes = current_pipeline->ShaderHashes();
+            const bool capture_331f = IsSkyrim331fCapturePipeline(shader_hashes);
+            const bool capture_d51 = IsSkyrimD51CapturePipeline(shader_hashes);
+            if (capture_331f || capture_d51) {
+                const u64 draw_sequence = current_pipeline->SkyrimDrawSequence();
+                CaptureSkyrimConstantBuffers(draw_sequence, capture_331f);
+                const std::string info = fmt::format(
+                    "draw_kind=indirect draw_seq={} frame_id={} capture_gate={} "
+                    "is_indexed={} include_count={} byte_count={} max_draw_count={} "
+                    "stride={} indirect_offset={} mesh_identity=indirect_argument_stream",
+                    draw_sequence,
+                    GPU::Logging::GPULogger::GetInstance().CurrentSkyrimCaptureFrame(),
+                    capture_331f ? "331f" : "d51",
+                    params.is_indexed, params.include_count, params.is_byte_count,
+                    params.max_draw_counts, params.stride, offset);
+                GPU::Logging::GPULogger::GetInstance().LogSkyrimDraw(
+                    draw_sequence, info, shader_hashes);
+            }
+        }
         if (params.is_byte_count) {
             scheduler.Record([buffer_obj = buffer->Handle(), offset,
                               stride = params.stride](vk::CommandBuffer cmdbuf) {
@@ -864,14 +934,18 @@ void RasterizerVulkan::Query(GPUVAddr gpu_addr, VideoCommon::QueryType type,
     query_cache.CounterReport(gpu_addr, type, flags, payload, subreport);
 }
 
-void RasterizerVulkan::CaptureSkyrimConstantBuffers(u64 draw_sequence) {
-    // Build A v5: sample the active guest CB bindings at every selected draw.
+void RasterizerVulkan::CaptureSkyrimConstantBuffers(u64 draw_sequence, bool is_331f) {
     if (!GPU::Logging::IsActive()) {
         return;
     }
 
-    static constexpr std::array<u32, 6> capture_slots{1, 3, 4, 5, 14, 15};
-    constexpr u32 MAX_CAPTURE_SIZE = 1024 * 1024;
+    // The two shader gates deliberately capture different CB sets in one run.
+    static constexpr std::array<u32, 5> slots_331f{1, 3, 4, 5, 15};
+    static constexpr std::array<u32, 2> slots_d51{5, 14};
+    static constexpr std::array<u32, 3> cb2_handle_offsets{0x20, 0x28, 0x90};
+    constexpr u32 MAX_CAPTURE_SIZE = 8 * 1024 * 1024;
+    const auto& capture_slots = is_331f ? slots_331f : slots_d51;
+
     for (size_t stage = 0; stage < skyrim_uniform_buffers.size(); ++stage) {
         for (const u32 index : capture_slots) {
             const auto& binding = skyrim_uniform_buffers[stage][index];
@@ -890,11 +964,40 @@ void RasterizerVulkan::CaptureSkyrimConstantBuffers(u64 draw_sequence) {
             GPU::Logging::GPULogger::GetInstance().LogSkyrimConstantBufferSnapshot(
                 draw_sequence, stage, index, binding.gpu_address, binding.size, capture_size,
                 binding.generation, bytes, read_ok);
+
+            // The four-trip structure belongs only to the exact 331f fragment,
+            // and only to its fragment-stage CB5 binding. The raw CB5 payload
+            // remains the complete bound range; this adds lane-correct fields.
+            if (is_331f && stage == 4 && index == 5 && read_ok) {
+                GPU::Logging::GPULogger::GetInstance().LogSkyrim331fCB5DerivedSlots(
+                    draw_sequence, binding.gpu_address, binding.size, bytes);
+            }
+        }
+
+        // CB2 is not dumped wholesale. Capture only the three known raw handle
+        // words for whichever shader gate is active.
+        const auto& cb2 = skyrim_uniform_buffers[stage][2];
+        if (cb2.enabled) {
+            for (const u32 offset : cb2_handle_offsets) {
+                if (cb2.size < offset + sizeof(u32)) {
+                    continue;
+                }
+                std::array<u8, sizeof(u32)> word_bytes{};
+                gpu_memory->ReadBlock(cb2.gpu_address + offset, word_bytes.data(),
+                                      word_bytes.size());
+                const u32 raw_word =
+                    static_cast<u32>(word_bytes[0]) |
+                    (static_cast<u32>(word_bytes[1]) << 8) |
+                    (static_cast<u32>(word_bytes[2]) << 16) |
+                    (static_cast<u32>(word_bytes[3]) << 24);
+                GPU::Logging::GPULogger::GetInstance().LogSkyrimCB2HandleWord(
+                    draw_sequence, stage, cb2.gpu_address, offset, raw_word);
+            }
         }
     }
 }
 
-void RasterizerVulkan::BindGraphicsUniformBuffer(size_t stage, u32 index, GPUVAddr gpu_addr,
+void RasterizerVulkan::BindGraphicsUniformBuffer(size_t stage, u32 index, GPUVAddr gpu_addr,void RasterizerVulkan::BindGraphicsUniformBuffer(size_t stage, u32 index, GPUVAddr gpu_addr,
                                                  u32 size) {
     buffer_cache.BindGraphicsUniformBuffer(stage, index, gpu_addr, size);
     if (stage < skyrim_uniform_buffers.size() &&
@@ -1179,6 +1282,7 @@ void RasterizerVulkan::FlushCommands() {
 }
 
 void RasterizerVulkan::TickFrame() {
+    GPU::Logging::GPULogger::GetInstance().AdvanceSkyrimCaptureFrame();
     draw_counter = 0;
     guest_descriptor_queue.TickFrame();
     compute_pass_descriptor_queue.TickFrame();

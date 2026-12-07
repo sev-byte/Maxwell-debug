@@ -9,6 +9,7 @@
 #include <mutex>
 #include <thread>
 #include <unordered_set>
+#include <cstring>
 
 #include "common/fs/file.h"
 #include "common/fs/fs.h"
