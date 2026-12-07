@@ -94,6 +94,13 @@ public:
                                          u64 gpu_address, u32 bound_size, u32 capture_size,
                                          u64 binding_generation, std::span<const u8> data,
                                          bool read_ok);
+    void LogSkyrimCB2HandleWord(u64 draw_sequence, size_t stage, u64 gpu_address,
+                                u32 offset, u32 raw_word);
+    void LogSkyrim331fCB5DerivedSlots(u64 draw_sequence, u64 gpu_address,
+                                      u32 bound_size, std::span<const u8> data);
+    void AdvanceSkyrimCaptureFrame() noexcept;
+    [[nodiscard]] u64 CurrentSkyrimCaptureFrame() const noexcept;
+    void LogSkyrimCaptureMark();
     void LogSkyrimComputeConstantBuffer(u64 shader_hash, u32 index, u64 gpu_address, u32 size,
                                         std::span<const u8> data, bool read_ok);
     void LogSkyrimComputeResource(u64 shader_hash, const char* kind, u32 binding, u32 cbuf_index,
@@ -199,6 +206,9 @@ private:
     mutable std::mutex file_mutex;
     u64 bytes_written = 0;
     std::atomic<u64> skyrim_capture_event_count{0};
+    std::atomic<u64> skyrim_capture_frame_id{0};
+    std::atomic<u64> skyrim_capture_mark_id{0};
+    std::atomic<u64> skyrim_last_draw_sequence{0};
 
     // Feature flags
     bool track_vulkan_calls = true;
