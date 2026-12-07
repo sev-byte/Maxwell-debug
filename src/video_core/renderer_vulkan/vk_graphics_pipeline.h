@@ -87,6 +87,21 @@ public:
         const std::array<const Shader::Info*, NUM_STAGES>& infos);
 
     [[nodiscard]] const std::array<u64, 6>& ShaderHashes() const noexcept { return key.unique_hashes; }
+    [[nodiscard]] const GraphicsPipelineCacheKey& CacheKey() const noexcept { return key; }
+    void SetSkyrimDrawSequence(u64 sequence) noexcept { skyrim_draw_sequence = sequence; }
+    [[nodiscard]] u64 SkyrimDrawSequence() const noexcept { return skyrim_draw_sequence; }
+    [[nodiscard]] bool UsesDescriptorBuffer() const noexcept { return uses_descriptor_buffer; }
+    [[nodiscard]] bool UsesPushDescriptor() const noexcept { return uses_push_descriptor; }
+    [[nodiscard]] u64 DescriptorBufferGeneration() const noexcept {
+        return last_descriptor_buffer_generation;
+    }
+    [[nodiscard]] u64 DescriptorBufferOffset() const noexcept {
+        return last_descriptor_buffer_offset;
+    }
+    [[nodiscard]] u32 DescriptorBufferChunk() const noexcept { return last_descriptor_buffer_chunk; }
+    [[nodiscard]] u64 NativePipelineHandle() const noexcept;
+    [[nodiscard]] u64 NativePipelineLayoutHandle() const noexcept;
+    [[nodiscard]] u64 NativeDescriptorSetLayoutHandle() const noexcept;
 
     bool HasDynamicVertexInput() const noexcept { return key.state.dynamic_vertex_input; }
     bool SupportsAlphaToCoverage() const noexcept {
@@ -157,6 +172,7 @@ private:
     void Validate();
 
     const GraphicsPipelineCacheKey key;
+    u64 skyrim_draw_sequence{};
     Tegra::Engines::Maxwell3D* maxwell3d;
     Tegra::MemoryManager* gpu_memory;
     const Device& device;

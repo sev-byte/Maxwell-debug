@@ -6,6 +6,7 @@
 #include <fmt/format.h>
 #include <mutex>
 #include <thread>
+#include <unordered_set>
 
 #include "common/fs/file.h"
 #include "common/fs/fs.h"
@@ -331,7 +332,7 @@ void GPULogger::LogSkyrimConstantBuffer(size_t stage, u32 index, u64 gpu_address
                                         std::span<const u8> data, bool read_ok,
                                         const std::array<u64, 6>& shader_hashes) {
     if (!GPU::Logging::IsActive() ||
-        (index != 1 && index != 3 && index != 4 && index != 5 && index != 15)) {
+        (index != 1 && index != 3 && index != 4 && index != 5 && index != 14 && index != 15)) {
         return;
     }
     const auto mono = std::chrono::duration_cast<std::chrono::microseconds>(
@@ -353,10 +354,7 @@ void GPULogger::LogSkyrimConstantBuffer(size_t stage, u32 index, u64 gpu_address
     }
     entry.push_back('\n');
     WriteToLog(entry);
-    FlushSkyrimCaptureIfNeeded();
-}
-
-void GPULogger::LogSkyrimComputeConstantBuffer(u64 shader_hash, u32 index,
+(u64 shader_hash, u32 index,
                                                u64 gpu_address, u32 size,
                                                std::span<const u8> data, bool read_ok) {
     if (!GPU::Logging::IsActive()) {
@@ -429,7 +427,7 @@ void GPULogger::LogSkyrimRenderPass(const std::string& attachment_info) {
 }
 
 void GPULogger::LogSkyrimGraphicsResource(
-    u64 scheduler_tick, u32 stage, const char* kind, u32 binding, u32 element,
+    u64 scheduler_tick, u64 draw_sequence, u32 stage, const char* kind, u32 binding, u32 element,
     u32 cbuf_index, u32 cbuf_offset, u32 guest_handle, u64 gpu_addr,
     uintptr_t vk_image, uintptr_t vk_image_view, u32 buffer_size, u32 pixel_format,
     u32 view_type, u32 descriptor_format, u32 width, u32 height, u32 depth, s32 base_mip, s32 mip_count,
@@ -443,12 +441,12 @@ void GPULogger::LogSkyrimGraphicsResource(
     const auto wall = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::system_clock::now().time_since_epoch()).count();
     WriteToLog(fmt::format(
-        "[{}] [SkyrimGraphicsResource] wall_ms={} tick={} stage={} kind={} binding={} element={} "
+        "[{}] [SkyrimGraphicsResource] wall_ms={} tick={} draw_seq={} stage={} kind={} binding={} element={} "
         "cbuf={} offset={} guest_handle={:#x} gpu_va={:#x} vk_image={:#x} vk_view={:#x} "
         "buffer_size={} pixel_format={} view_type={} descriptor_format={} extent={}x{}x{} "
         "mips={}+{} layers={}+{} flags={:#x} invalidation_tick={} modification_tick={} "
         "read={} written={}\n",
-        FormatTimestamp(mono), wall, scheduler_tick, stage, kind, binding, element,
+        FormatTimestamp(mono), wall, scheduler_tick, draw_sequence, stage, kind, binding, element,
         cbuf_index, cbuf_offset, guest_handle, gpu_addr, vk_image, vk_image_view,
         buffer_size, pixel_format, view_type, descriptor_format, width, height, depth, base_mip, mip_count,
         base_layer, layer_count, view_flags, invalidation_tick, modification_tick,
@@ -456,7 +454,8 @@ void GPULogger::LogSkyrimGraphicsResource(
     FlushSkyrimCaptureIfNeeded();
 }
 
-void GPULogger::LogSkyrimDraw(const std::string& draw_info, const std::array<u64, 6>& shader_hashes) {
+void GPULogger::LogSkyrimDraw(u64 draw_sequence, const std::string& draw_info,
+                              const std::array<u64, 6>& shader_hashes) {
     if (!GPU::Logging::IsActive()) {
         return;
     }
@@ -465,8 +464,8 @@ void GPULogger::LogSkyrimDraw(const std::string& draw_info, const std::array<u64
     const auto wall = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::system_clock::now().time_since_epoch()).count();
     WriteToLog(fmt::format(
-        "[{}] [SkyrimDraw] wall_ms={} {} shader_hashes=[{:#x},{:#x},{:#x},{:#x},{:#x},{:#x}]\n",
-        FormatTimestamp(mono), wall, draw_info, shader_hashes[0], shader_hashes[1],
+        "[{}] [SkyrimDraw] wall_ms={} draw_seq={} {} shader_hashes=[{:#x},{:#x},{:#x},{:#x},{:#x},{:#x}]\n",
+        FormatTimestamp(mono), wall, draw_sequence, draw_info, shader_hashes[0], shader_hashes[1],
         shader_hashes[2], shader_hashes[3], shader_hashes[4], shader_hashes[5]));
     FlushSkyrimCaptureIfNeeded();
 }

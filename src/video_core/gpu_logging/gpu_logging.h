@@ -90,6 +90,10 @@ public:
     void LogSkyrimConstantBuffer(size_t stage, u32 index, u64 gpu_address, u32 size,
                                  std::span<const u8> data, bool read_ok,
                                  const std::array<u64, 6>& shader_hashes);
+    void LogSkyrimConstantBufferSnapshot(u64 draw_sequence, size_t stage, u32 index,
+                                         u64 gpu_address, u32 bound_size, u32 capture_size,
+                                         u64 binding_generation, std::span<const u8> data,
+                                         bool read_ok);
     void LogSkyrimComputeConstantBuffer(u64 shader_hash, u32 index, u64 gpu_address, u32 size,
                                         std::span<const u8> data, bool read_ok);
     void LogSkyrimComputeResource(u64 shader_hash, const char* kind, u32 binding, u32 cbuf_index,
@@ -100,9 +104,11 @@ public:
                                u64 scheduler_tick);
     void LogSkyrimQueueSubmit(u64 tick, int result);
     void LogSkyrimGpuComplete(u64 tick, const char* source);
-    void LogSkyrimDraw(const std::string& draw_info, const std::array<u64, 6>& shader_hashes);
+    void LogSkyrimDraw(u64 draw_sequence, const std::string& draw_info,
+                       const std::array<u64, 6>& shader_hashes);
     void LogSkyrimRenderPass(const std::string& attachment_info);
-    void LogSkyrimGraphicsResource(u64 scheduler_tick, u32 stage, const char* kind,
+    void LogSkyrimGraphicsResource(u64 scheduler_tick, u64 draw_sequence, u32 stage,
+                                   const char* kind,
                                    u32 binding, u32 element, u32 cbuf_index, u32 cbuf_offset,
                                    u32 guest_handle, u64 gpu_addr, uintptr_t vk_image,
                                    uintptr_t vk_image_view, u32 buffer_size, u32 pixel_format,

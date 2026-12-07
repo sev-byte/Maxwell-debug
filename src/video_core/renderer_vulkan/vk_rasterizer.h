@@ -157,6 +157,15 @@ private:
     template <typename Func>
     void PrepareDraw(bool is_indexed, Func&&);
 
+    struct SkyrimConstantBufferBinding {
+        GPUVAddr gpu_address{};
+        u32 size{};
+        u64 generation{};
+        bool enabled{};
+    };
+
+    void CaptureSkyrimConstantBuffers(u64 draw_sequence);
+
     /// A stretch of a draw whose vertices all carry the same texture handle.
     struct AttributeHandleRun {
         u32 first;
@@ -243,6 +252,11 @@ private:
     boost::container::static_vector<VkSampler, MAX_TEXTURES> sampler_handles;
 
     u32 draw_counter = 0;
+
+    // Diagnostic-only guest constant-buffer binding state for per-draw snapshots.
+    std::array<std::array<SkyrimConstantBufferBinding, 32>, 6> skyrim_uniform_buffers{};
+    u64 skyrim_uniform_buffer_binding_generation{};
+    u64 skyrim_draw_sequence{};
 
 };
 

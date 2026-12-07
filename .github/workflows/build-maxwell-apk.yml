@@ -1,4 +1,4 @@
-name: Build Maxwell Chandelier Trace APK
+name: Build A v5 Static Comparison APK
 
 on:
   workflow_dispatch:
@@ -8,6 +8,7 @@ on:
       - skyrim-light-data-capture
       - skyrim-stable-30hz-cadence
       - skyrim-chandelier-wall-sconce-test
+      - skyrim-build-a-v5-static-capture
     paths:
       - 'CMakeLists.txt'
       - 'externals/**'
@@ -70,7 +71,7 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: eden-maxwell-chandelier-trace-arm64
+          name: eden-build-a-v5-static-capture-arm64
           path: src/android/app/build/outputs/apk/mainline/release/*.apk
           if-no-files-found: error
           retention-days: 14

@@ -11,6 +11,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <unordered_map>
 
 #include <boost/container/small_vector.hpp>
@@ -248,6 +249,14 @@ ConfigureFuncPtr ConfigureFunc(const std::array<vk::ShaderModule, NUM_STAGES>& m
     return FindSpec<SimpleVertexSpec, SimpleVertexFragmentSpec, SimpleStorageSpec, SimpleImageSpec,
                     DefaultSpec>(modules, infos);
 }
+template <typename Handle>
+u64 VulkanHandleValue(Handle handle) noexcept {
+    if constexpr (std::is_pointer_v<Handle>) {
+        return static_cast<u64>(reinterpret_cast<std::uintptr_t>(handle));
+    } else {
+        return static_cast<u64>(handle);
+    }
+}
 } // Anonymous namespace
 
 // TODO(crueter): This is the worst-formatted code I have EVER seen
@@ -355,6 +364,18 @@ void GraphicsPipeline::AddTransition(GraphicsPipeline* transition) {
     transitions.push_back(transition);
 }
 
+u64 GraphicsPipeline::NativePipelineHandle() const noexcept {
+    return VulkanHandleValue(*pipeline);
+}
+
+u64 GraphicsPipeline::NativePipelineLayoutHandle() const noexcept {
+    return VulkanHandleValue(*pipeline_layout);
+}
+
+u64 GraphicsPipeline::NativeDescriptorSetLayoutHandle() const noexcept {
+    return VulkanHandleValue(*descriptor_set_layout);
+}
+
 template <typename Spec>
 bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
     struct SkyrimResourceTrace {
@@ -407,7 +428,8 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
                     const GPUVAddr descriptor_addr =
                         cbufs[desc.cbuf_index].address + desc.cbuf_offset;
                     GPU::Logging::GPULogger::GetInstance().LogSkyrimGraphicsResource(
-                        scheduler.CurrentTick(), static_cast<u32>(stage), "storage_buffer_source",
+                        scheduler.CurrentTick(), skyrim_draw_sequence,
+                        static_cast<u32>(stage), "storage_buffer_source",
                         static_cast<u32>(ssbo_index), 0, desc.cbuf_index, desc.cbuf_offset, 0,
                         descriptor_addr, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
                         !desc.is_written, desc.is_written);
@@ -542,12 +564,9 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
     ASSERT(samplers.size() == num_textures);
     texture_cache.FillImageViews(std::span(views.data(), views.size()), false, Spec::has_images);
 
-    // Log only changes to resolved resources for the known Skyrim scene shader pair.
-    // This keeps the trace useful without emitting one line for every draw using
-    // an unchanged descriptor.
+    // Emit every descriptor/resource record for every target draw. Draw events are
+    // intentionally never deduplicated; only constant-buffer payload blobs are.
     if (trace_skyrim_resources) {
-        static std::mutex resource_trace_mutex;
-        static std::unordered_map<std::string, std::string> last_resource_signatures;
         const u64 scheduler_tick = scheduler.CurrentTick();
         for (const SkyrimResourceTrace& trace : skyrim_resource_traces) {
             const VideoCommon::ImageViewInOut& resolved = views[trace.view_index];
@@ -575,39 +594,19 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
             const u32 pixel_format = static_cast<u32>(image_view.format);
             const u32 view_type = static_cast<u32>(image_view.type);
             const u32 view_flags = static_cast<u32>(image_view.flags);
-            const std::string trace_key = fmt::format(
-                "{}:{}:{}:{}", trace.stage, trace.kind, trace.binding, trace.element);
-            const std::string signature = fmt::format(
-                "{:#x}:{:#x}:{:#x}:{:#x}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}",
+            GPU::Logging::GPULogger::GetInstance().LogSkyrimGraphicsResource(
+                scheduler_tick, skyrim_draw_sequence, trace.stage, trace.kind,
+                trace.binding, trace.element, trace.cbuf_index, trace.cbuf_offset,
                 trace.guest_handle, image_view.GpuAddr(), vk_image, vk_image_view,
-                image_view.BufferSize(), pixel_format, view_type, descriptor_format, extent.width,
-                extent.height, extent.depth, range.base.level, range.extent.levels,
-                range.base.layer, range.extent.layers, image_view.invalidation_tick,
-                image_view.modification_tick, view_flags, trace.is_read, trace.is_written);
-            bool changed{};
-            {
-                std::scoped_lock lock{resource_trace_mutex};
-                const auto [it, inserted] =
-                    last_resource_signatures.emplace(trace_key, signature);
-                changed = inserted || it->second != signature;
-                if (changed) {
-                    it->second = signature;
-                }
-            }
-            if (changed) {
-                GPU::Logging::GPULogger::GetInstance().LogSkyrimGraphicsResource(
-                    scheduler_tick, trace.stage, trace.kind, trace.binding, trace.element,
-                    trace.cbuf_index, trace.cbuf_offset, trace.guest_handle,
-                    image_view.GpuAddr(), vk_image, vk_image_view, image_view.BufferSize(),
-                    pixel_format, view_type, descriptor_format, extent.width, extent.height, extent.depth,
-                    range.base.level, range.extent.levels, range.base.layer,
-                    range.extent.layers, view_flags, image_view.invalidation_tick,
-                    image_view.modification_tick, trace.is_read, trace.is_written);
-            }
+                image_view.BufferSize(), pixel_format, view_type, descriptor_format,
+                extent.width, extent.height, extent.depth, range.base.level,
+                range.extent.levels, range.base.layer, range.extent.layers, view_flags,
+                image_view.invalidation_tick, image_view.modification_tick,
+                trace.is_read, trace.is_written);
         }
     }
 
-    VideoCommon::ImageViewInOut* texture_buffer_it{views.data()};
+    VideoCommon::ImageViewInOut* texture_buffer_it{views.data()};    VideoCommon::ImageViewInOut* texture_buffer_it{views.data()};
     const auto bind_stage_info{[&](size_t stage) LAMBDA_FORCEINLINE {
         size_t index{};
         const auto add_buffer{[&](const auto& desc) {
