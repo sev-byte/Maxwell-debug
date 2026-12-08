@@ -9,7 +9,7 @@ Base: `skyrim-build-a-v6-capture-contract`, created from Build A v5 candidate co
 One observational build must cover two shader families in one game session, using one capture window, one mark button, and one shared GPU-thread frame anchor:
 
 - **331f family:** per-mesh CB5 loop-trip and indexed-slot/tuple analysis. This is the path for the cave lit-rock saturation test.
-- **d51 family:** static chandelier-versus-wall-sconce geometry and raw shader-input comparison for the 15-November pair.
+- **d51 family:** static chandelier-versus-wall-sconce geometry and raw shader-input comparison for the 15-November pair. New 8-December static evidence makes this an **alpha-tested, zero-colour-output raster-pass candidate**, plausibly a depth prepass or shadow-caster pass rather than a lighting pass. Capture render-pass/framebuffer attachment roles and depth-target metadata so the pass role can be proven, not inferred.
 
 These are separate evidence strata. Never apply the 331f loop, CB5[30].y, or per-slot tuple interpretation to d51. Do not require a flash to run the static geometry comparison.
 
@@ -23,6 +23,28 @@ The exact local SPIR-V files were re-hashed during this review:
 | `01000a10041ea000_d51dd8e22a73bdd4.spv` | 2,408 B | `6bf0636ac0503c9e846ca2144f10c5f15932b5c07ae33d354fee9067ff893491` | 155 instructions; no `OpLoopMerge`; two `OpSelectionMerge` |
 
 The d51 fragment module declares CB5 at descriptor set 0/binding 3, CB14 at set 0/binding 4, and sampled image `fs_tex2_20` at set 0/binding 5. Its static accesses include CB5 array vector 2 component x and CB14 vector 0 component x. It has no read of CB5 vector 30 and no four-slot loop. Preserve these as static access facts, not semantic light labels.
+
+## 8-December static reclassification lead: d51 is alpha-tested, likely non-lighting
+
+A raw parse of the archived 2,408-byte d51 fragment module found:
+
+- One fragment `Output` variable, `frag_color0`, at Location 0. No `FragDepth` output.
+- One `OpImageSampleImplicitLod` from `fs_tex2_20`; the shader extracts the sampled alpha component (component 3).
+- It multiplies sampled alpha by the interpolated `in_attr1.x` value, then performs two ordered float-less-than checks against CB5 vector 2 component x and CB14 vector 0 component x. Each failing branch executes `OpDemoteToHelperInvocationEXT`. There are two demote instructions, no `OpKill`, and no `OpDemote`-equivalent inference is needed: the demote operations are explicit in the binary.
+- It writes `frag_color0`, but the runtime pipeline log reports no colour attachment for the associated d51/23b creation sequence and Vulkan validation says Location 0 is not consumed because there is no subpass colour attachment 0.
+
+The 23b vertex entry point writes built-in `Position` plus two user varyings: `out_attr0` and `out_attr1`, both vec4 at Locations 0 and 1. The d51 fragment takes vec4 inputs at those locations; it uses `in_attr0.zw` as the sampled texture coordinates and `in_attr1.x` as the per-vertex alpha factor. This is a compact alpha-test interface, although it is two user varying slots rather than exactly one texture-coordinate vector.
+
+The 3A cross-scene pipeline CSV row at 08:49:00.786 identifies pipeline key `0x63bd2d0a6680efdb` with VS `23b2024b1d37cbf9` and FS `d51dd8e22a73bdd4`; its recorded counts are 2 stable-chandelier binds, 579 chandelier-flicker binds, and 664 fireplace-flicker binds, classified as active in both flickering scenes. A separate GPU log records d51 fragment compilation and a `GraphicsPipeline created: stages=2, attachments=0` event after a 23b/d51 compile pair, together with the Vulkan warning that the fragment Location 0 output is unused because no colour attachment 0 exists.
+
+Important qualifications:
+
+1. In the inspected source, the logged `attachments` field is `color_blend_ci.attachmentCount`. Zero therefore means **zero colour attachments**, not zero total subpass attachments and not proof that a depth attachment exists. The exact depth attachment role/format/extent/layers remain unverified.
+2. The GPU log does not print pipeline key `0x63bd2d0a6680efdb` on its pipeline-creation line. The key-to-shader pair is grounded by the CSV; the exact key-to-`attachments=0` association is not yet a direct joined record.
+3. The archived SPIR-V files inspected here are 15,668 B (23b) and 2,408 B (d51), while the GPU log reports runtime compiled SPIR-V sizes of 11,372 B and 2,376 B for those same shader-hash names. The guest shader identities match, but the archived modules are not byte-identical to the runtime translation sizes. Treat semantic carry-over as a strong lead pending a raw dump from the exact runtime session/build.
+
+Current classification: **high-confidence alpha-tested fragment behaviour; probable zero-colour-output depth-related pass; shadow-caster identity is a hypothesis, not yet proven.** Do not call d51 a lighting shader. Do not yet label the target image a shadow map without depth attachment/resource evidence.
+
 
 The separate 331f analysis remains restricted to exact fragment hash `331f0de4dc79b7ba`. Its loop-indexed CB5 access stride is 16 bytes, not 4 bytes.
 
@@ -59,6 +81,20 @@ Known full-buffer sizes from the agreed capture layout are CB3 48 B, CB4 144 B, 
 Keep d51 CB5 and CB14 as raw shader inputs. Do not give them 331f field names or loop semantics.
 
 For all slots, log `bound_size`, `capture_size`, whether the read was attempted, and whether it was skipped/unavailable. A payload cap must never silently become a truncated capture: either capture the whole requested bound range or emit an explicit incomplete/skip reason and increment the corresponding counter.
+
+### Additional d51 raster-pass context — mandatory
+
+Because d51 is now a likely alpha-tested depth-related pass, every selected d51 draw must also record:
+
+- Render-pass and framebuffer identity, subpass index, and the complete attachment list for that draw. For every attachment, log role (colour/depth/stencil), image and image-view identity, format, width/height/depth, sample count, mip level, base array layer and layer count, and load/store/clear information where exposed.
+- The active depth-stencil state: depth-test enable, depth-write enable, compare op, depth-bias state, stencil state, rasterizer discard and cull/front-face state.
+- All active viewport and scissor rectangles, including index, x/y, width/height, min/max depth, and the effective dynamic/static source.
+- Per-frame d51 draw count, per-pipeline-key d51 draw count, and per-caster draw count. Counts must use the explicit GPU-thread frame anchor and count actual draw markers, not pipeline binds.
+- The allocation-aware caster identity per draw: vertex/index buffer resource identity and generation, binding offsets/ranges/strides, index format, first index, index count, base vertex and instance count.
+
+The aim is to determine whether the flash coincides with a changed caster set, depth target identity/format/extent/layers, or viewport/scissor/depth state. This is attachment/state metadata only; it is not image-writer tracking and does not add thumbnails or resource-write instrumentation to this build.
+
+Do not infer a depth target from `attachments=0`: in the inspected logger that number is the count of colour-blend attachments only. Capture and report the full render-pass attachment list to distinguish a depth-only shadow-map pass from a no-colour render pass with a different purpose.
 
 ## CB2 raw handle identity
 
