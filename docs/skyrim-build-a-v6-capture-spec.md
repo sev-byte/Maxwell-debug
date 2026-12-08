@@ -30,7 +30,7 @@ The separate 331f analysis remains restricted to exact fragment hash `331f0de4dc
 
 Gate by the **fragment-stage hash**, not by a vertex/fragment pair:
 
-- Gate A selects every draw whose fragment-stage hash is exactly `0x331f0de4dc79b7ba`, regardless of vertex shader. This is required because the cave capture contains 331f draws across multiple vertex shaders and pipeline keys.
+- Gate A selects every draw whose fragment-stage hash is exactly `0x331f0de4dc79b7ba`, regardless of vertex shader. This is required because the cave capture contains 331f draws across multiple vertex shaders and pipeline keys; only 3 of the 51 draws per frame use the a71664c0 vertex pair.
 - Gate B selects every draw whose fragment-stage hash is exactly `0xd51dd8e22a73bdd4`, regardless of vertex shader.
 
 Every selected draw must record all active shader-stage hashes, including the vertex hash, and the full pipeline key/hash and layout identity. Keep differing vertex shaders, pipeline keys, and layouts in separate analysis strata. The known `a71664c0a2643d30 / 331f` pair is only a subset of the 331f family, not the family gate.
