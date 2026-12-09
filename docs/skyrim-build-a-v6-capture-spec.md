@@ -77,7 +77,6 @@ Capture buffers in their bound shader stage, preserving stage, slot, guest addre
 - CB5 in full (512 bytes for the known layout).
 - CB15 in full (736 bytes for the known layout).
 - CB2 raw 64-bit handle words at byte offsets `0x20`, `0x28`, and `0x90` (24 bytes total).
-- The entire actual runtime-bound **vertex-stage CB4, CB5 and CB15 ranges** (bindings 0–2) for the 23b vertex shader, each captured in full with its actual bound size. Retain the stage distinction from fragment CB5 and capture raw bytes, address, binding/allocation generation, bound size, capture size, read-attempt status and any incomplete/skip reason.
 
 Known full-buffer sizes from the agreed capture layout are CB3 48 B, CB4 144 B, CB5 512 B, and CB15 736 B. Together with CB1[0..32), the buffer payload is 1,472 bytes per draw; the three CB2 words add 24 bytes, for 1,496 raw bytes per draw before metadata.
 
@@ -86,6 +85,7 @@ Known full-buffer sizes from the agreed capture layout are CB3 48 B, CB4 144 B, 
 - CB5 in full (512 bytes for the known bound layout; vector 2 alone is an access-focused fallback only if full capture is impossible, and the log must say it is incomplete).
 - The **entire runtime-bound CB14 range**, using the actual bound size for that draw. Do not substitute an inferred/fixed prefix.
 - CB2 raw 64-bit handle words at byte offsets `0x20`, `0x28`, and `0x90` (24 bytes total).
+- The entire actual runtime-bound **vertex-stage CB4, CB5 and CB15 ranges** (bindings 0–2) for the 23b vertex shader, each captured in full with its actual bound size. Retain the stage distinction from fragment CB5 and capture raw bytes, address, binding/allocation generation, bound size, capture size, read-attempt status and any incomplete/skip reason.
 
 Keep d51 CB5 and CB14 as raw shader inputs. Do not give them 331f field names or loop semantics.
 
