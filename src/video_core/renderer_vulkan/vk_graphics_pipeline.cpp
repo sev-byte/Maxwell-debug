@@ -1251,13 +1251,38 @@ void GraphicsPipeline::MakePipeline(VkRenderPass render_pass) {
         .basePipelineIndex = 0,
     }, *pipeline_cache);
 
-    // Log graphics pipeline creation
+    // Join the Vulkan object to the guest pipeline cache key. The colour-blend
+    // attachment count is colour-only and is not the render-pass attachment count.
     if (GPU::Logging::IsActive()) {
+        const auto* key_bytes = reinterpret_cast<const u8*>(&key);
+        std::string pipeline_key_hex;
+        constexpr char hex[] = "0123456789abcdef";
+        pipeline_key_hex.reserve(key.Size() * 2);
+        for (size_t i = 0; i < key.Size(); ++i) {
+            pipeline_key_hex.push_back(hex[key_bytes[i] >> 4]);
+            pipeline_key_hex.push_back(hex[key_bytes[i] & 0x0f]);
+        }
         const std::string pipeline_info = fmt::format(
-            "GraphicsPipeline created: stages={}, attachments={}",
-            shader_stages.size(),
-            color_blend_ci.attachmentCount
-        );
+            "GraphicsPipeline created: stages={} color_attachments={} "
+            "pipeline_key_hash={:#x} pipeline_key_size={} pipeline_key_hex={} "
+            "vk_pipeline={:#x} vk_pipeline_layout={:#x} vk_render_pass={:#x} "
+            "shader_hashes=[{:#x},{:#x},{:#x},{:#x},{:#x},{:#x}] "
+            "depth_test_enable={} depth_write_enable={} depth_compare_op={} "
+            "stencil_test_enable={} depth_bias_enable={} depth_bias_constant_static={} "
+            "depth_bias_slope_static={} depth_bias_clamp_static={} rasterizer_discard={} "
+            "cull_mode={} front_face={}",
+            shader_stages.size(), color_blend_ci.attachmentCount, key.Hash(), key.Size(),
+            pipeline_key_hex, NativePipelineHandle(), NativePipelineLayoutHandle(),
+            VulkanHandleValue(render_pass),
+            key.unique_hashes[0], key.unique_hashes[1], key.unique_hashes[2],
+            key.unique_hashes[3], key.unique_hashes[4], key.unique_hashes[5],
+            depth_stencil_ci.depthTestEnable, depth_stencil_ci.depthWriteEnable,
+            static_cast<u32>(depth_stencil_ci.depthCompareOp),
+            depth_stencil_ci.stencilTestEnable, rasterization_ci.depthBiasEnable,
+            rasterization_ci.depthBiasConstantFactor, rasterization_ci.depthBiasSlopeFactor,
+            rasterization_ci.depthBiasClamp, rasterization_ci.rasterizerDiscardEnable,
+            static_cast<u32>(rasterization_ci.cullMode),
+            static_cast<u32>(rasterization_ci.frontFace));
         GPU::Logging::GPULogger::GetInstance().LogPipelineStateChange(pipeline_info);
     }
 }

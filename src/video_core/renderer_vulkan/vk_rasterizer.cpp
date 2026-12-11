@@ -49,12 +49,9 @@ namespace Vulkan {
 
 namespace {
 bool IsSkyrimCapturePipeline(const std::array<u64, 6>& shader_hashes) noexcept {
-    const bool shared_pair = shader_hashes[1] == 0x23b2024b1d37cbf9ULL &&
-                             shader_hashes[5] == 0xd51dd8e22a73bdd4ULL;
-    const bool emissive_pair = shader_hashes[1] == 0xa71664c0a2643d30ULL &&
-                               (shader_hashes[5] == 0x331f0de4dc79b7baULL ||
-                                shader_hashes[5] == 0x58484bdeb060359cULL);
-    return shared_pair || emissive_pair;
+    // Exact fragment-family gates; retain vertex variants as separate strata.
+    return shader_hashes[5] == 0x331f0de4dc79b7baULL ||
+           shader_hashes[5] == 0xd51dd8e22a73bdd4ULL;
 }
 } // namespace
 
@@ -368,7 +365,7 @@ void RasterizerVulkan::Draw(bool is_indexed, u32 instance_count) {
                                capture_skyrim_draw](const DrawParams& params) {
             if (capture_skyrim_draw) {
                 const u64 draw_sequence = current_pipeline->SkyrimDrawSequence();
-                CaptureSkyrimConstantBuffers(draw_sequence);
+                CaptureSkyrimConstantBuffers(draw_sequence, shader_hashes[5]);
 
                 const auto& pipeline_key = current_pipeline->CacheKey();
                 const auto* key_bytes = reinterpret_cast<const u8*>(&pipeline_key);
@@ -382,12 +379,13 @@ void RasterizerVulkan::Draw(bool is_indexed, u32 instance_count) {
 
                 std::string draw_resources = fmt::format(
                     "draw_seq={} scheduler_tick={} frame_id=unavailable segment=unmarked "
-                    "topology={} pipeline_key_hash={:#x} pipeline_key_size={} "
+                    "topology={} draw_marker={} pipeline_key_hash={:#x} pipeline_key_size={} "
                     "pipeline_key_hex={} vk_pipeline={:#x} vk_pipeline_layout={:#x} "
                     "vk_descriptor_set_layout={:#x} uses_descriptor_buffer={} "
                     "uses_push_descriptor={} descriptor_buffer_generation={} "
                     "descriptor_buffer_offset={} descriptor_buffer_chunk={}",
                     draw_sequence, scheduler.CurrentTick(), static_cast<u32>(draw_state.topology),
+                    params.is_indexed ? "vkCmdDrawIndexed" : "vkCmdDraw",
                     pipeline_key.Hash(), pipeline_key.Size(), pipeline_key_hex,
                     current_pipeline->NativePipelineHandle(),
                     current_pipeline->NativePipelineLayoutHandle(),
@@ -398,6 +396,91 @@ void RasterizerVulkan::Draw(bool is_indexed, u32 instance_count) {
                     current_pipeline->DescriptorBufferChunk());
 
                 const auto& regs = maxwell3d->regs;
+                if (shader_hashes[5] == 0xd51dd8e22a73bdd4ULL) {
+                    const u32 topology_index = static_cast<u32>(draw_state.topology);
+                    static constexpr std::array<size_t, 15> bias_enable_lut{
+                        0, 1, 1, 1, 2, 2, 2, 2, 2, 2, 1, 1, 2, 2, 2,
+                    };
+                    const std::array bias_enabled{
+                        regs.polygon_offset_point_enable,
+                        regs.polygon_offset_line_enable,
+                        regs.polygon_offset_fill_enable,
+                    };
+                    const bool depth_bias_enabled =
+                        topology_index < bias_enable_lut.size() &&
+                        bias_enabled[bias_enable_lut[topology_index]] != 0;
+                    draw_resources += fmt::format(
+                        " d51_depth_test_enable={} d51_depth_write_enable={} "
+                        "d51_depth_compare_op={} d51_depth_bias_enable={} "
+                        "d51_depth_bias_constant={} d51_depth_bias_slope={} "
+                        "d51_depth_bias_clamp={} d51_stencil_test_enable={} "
+                        "d51_rasterizer_discard={} d51_dynamic_viewport_scissor=1",
+                        regs.depth_test_enable, regs.depth_write_enable,
+                        static_cast<u32>(regs.depth_test_func), depth_bias_enabled,
+                        regs.depth_bias / 2.0f, regs.slope_scale_depth_bias,
+                        regs.depth_bias_clamp, regs.stencil_enable, regs.rasterize_enable == 0);
+                    const u32 viewport_count =
+                        std::min<u32>(device.GetMaxViewports(), Maxwell::NumViewports);
+                    const bool rescaling = texture_cache.IsRescaling();
+                    const float viewport_scale =
+                        rescaling ? Settings::values.resolution_info.up_factor : 1.0f;
+                    u32 scissor_up_scale = 1;
+                    u32 scissor_down_shift = 0;
+                    if (rescaling) {
+                        scissor_up_scale = Settings::values.resolution_info.up_scale;
+                        scissor_down_shift = Settings::values.resolution_info.down_shift;
+                    }
+                    for (u32 viewport_index = 0; viewport_index < viewport_count;
+                         ++viewport_index) {
+                        VkViewport viewport{};
+                        VkRect2D scissor{};
+                        if (regs.viewport_scale_offset_enabled) {
+                            viewport = GetViewportState(device, regs, viewport_index,
+                                                        viewport_scale);
+                            scissor = GetScissorState(regs, viewport_index, scissor_up_scale,
+                                                      scissor_down_shift);
+                        } else {
+                            float y = static_cast<float>(regs.surface_clip.y);
+                            float height =
+                                (std::max)(1.0f, static_cast<float>(regs.surface_clip.height));
+                            if (regs.window_origin.mode != Maxwell::WindowOrigin::Mode::UpperLeft) {
+                                y += height;
+                                height = -height;
+                            }
+                            viewport = VkViewport{
+                                .x = static_cast<float>(regs.surface_clip.x),
+                                .y = y,
+                                .width = (std::max)(
+                                    1.0f, static_cast<float>(regs.surface_clip.width)),
+                                .height = height,
+                                .minDepth = 0.0f,
+                                .maxDepth = 1.0f,
+                            };
+                            u32 scissor_y = regs.surface_clip.y;
+                            const u32 scissor_height =
+                                (std::max)(1U, static_cast<u32>(regs.surface_clip.height));
+                            if (regs.window_origin.mode != Maxwell::WindowOrigin::Mode::UpperLeft) {
+                                scissor_y = regs.surface_clip.height -
+                                            (scissor_y + scissor_height);
+                            }
+                            scissor.offset = {
+                                static_cast<s32>(regs.surface_clip.x),
+                                static_cast<s32>(scissor_y),
+                            };
+                            scissor.extent = {
+                                (std::max)(1U, static_cast<u32>(regs.surface_clip.width)),
+                                scissor_height,
+                            };
+                        }
+                        draw_resources += fmt::format(
+                            " d51_viewport{}={{x={},y={},w={},h={},minz={},maxz={}}}"
+                            " d51_scissor{}={{x={},y={},w={},h={}}}",
+                            viewport_index, viewport.x, viewport.y, viewport.width,
+                            viewport.height, viewport.minDepth, viewport.maxDepth,
+                            viewport_index, scissor.offset.x, scissor.offset.y,
+                            scissor.extent.width, scissor.extent.height);
+                    }
+                }
                 for (size_t stream_index = 0; stream_index < regs.vertex_streams.size();
                      ++stream_index) {
                     const auto& stream = regs.vertex_streams[stream_index];
@@ -864,32 +947,74 @@ void RasterizerVulkan::Query(GPUVAddr gpu_addr, VideoCommon::QueryType type,
     query_cache.CounterReport(gpu_addr, type, flags, payload, subreport);
 }
 
-void RasterizerVulkan::CaptureSkyrimConstantBuffers(u64 draw_sequence) {
-    // Build A v5: sample the active guest CB bindings at every selected draw.
+void RasterizerVulkan::CaptureSkyrimConstantBuffers(u64 draw_sequence,
+                                                        u64 fragment_hash) {
     if (!GPU::Logging::IsActive()) {
         return;
     }
 
-    static constexpr std::array<u32, 6> capture_slots{1, 3, 4, 5, 14, 15};
     constexpr u32 MAX_CAPTURE_SIZE = 1024 * 1024;
+    constexpr u64 HASH_331F = 0x331f0de4dc79b7baULL;
+    constexpr u64 HASH_D51 = 0xd51dd8e22a73bdd4ULL;
+    static constexpr std::array<u32, 5> gate_a_slots{1, 3, 4, 5, 15};
+    static constexpr std::array<u32, 3> d51_vertex_slots{4, 5, 15};
+    static constexpr std::array<u32, 2> d51_fragment_slots{5, 14};
+    static constexpr std::array<u32, 3> cb2_word_offsets{0x20, 0x28, 0x90};
+
     for (size_t stage = 0; stage < skyrim_uniform_buffers.size(); ++stage) {
-        for (const u32 index : capture_slots) {
+        for (u32 index = 0; index < skyrim_uniform_buffers[stage].size(); ++index) {
             const auto& binding = skyrim_uniform_buffers[stage][index];
             if (!binding.enabled) {
+                continue;
+            }
+            const bool cb2_stage =
+                fragment_hash == HASH_331F ||
+                (fragment_hash == HASH_D51 && (stage == 0 || stage == 4));
+            if (index == 2 && cb2_stage) {
+                std::array<u8, 24> words{};
+                const bool can_read =
+                    binding.size >= cb2_word_offsets.back() + sizeof(u64);
+                if (can_read) {
+                    for (size_t word = 0; word < cb2_word_offsets.size(); ++word) {
+                        gpu_memory->ReadBlock(binding.gpu_address + cb2_word_offsets[word],
+                                              words.data() + word * sizeof(u64), sizeof(u64));
+                    }
+                }
+                GPU::Logging::GPULogger::GetInstance().LogSkyrimConstantBufferSnapshot(
+                    draw_sequence, stage, index, binding.gpu_address, binding.size,
+                    can_read ? static_cast<u32>(words.size()) : 0U, binding.generation,
+                    can_read ? std::span<const u8>(words) : std::span<const u8>{}, can_read);
+                continue;
+            }
+
+            bool selected = false;
+            if (fragment_hash == HASH_331F) {
+                selected = std::find(gate_a_slots.begin(), gate_a_slots.end(), index) !=
+                           gate_a_slots.end();
+            } else if (fragment_hash == HASH_D51) {
+                // Vulkan graphics stage index 0 is vertex; index 4 is fragment.
+                selected = (stage == 0 &&
+                            std::find(d51_vertex_slots.begin(), d51_vertex_slots.end(), index) !=
+                                d51_vertex_slots.end()) ||
+                           (stage == 4 &&
+                            std::find(d51_fragment_slots.begin(), d51_fragment_slots.end(), index) !=
+                                d51_fragment_slots.end());
+            }
+            if (!selected) {
                 continue;
             }
 
             const u32 capture_size = index == 1 ? std::min(binding.size, 32U) : binding.size;
             std::vector<u8> bytes;
-            bool read_ok = false;
-            if (capture_size != 0 && capture_size <= MAX_CAPTURE_SIZE) {
+            const bool read_attempted =
+                capture_size != 0 && capture_size <= MAX_CAPTURE_SIZE;
+            if (read_attempted) {
                 bytes.resize(capture_size);
                 gpu_memory->ReadBlock(binding.gpu_address, bytes.data(), capture_size);
-                read_ok = true; // ReadBlock has no status return; this means the read was attempted.
             }
             GPU::Logging::GPULogger::GetInstance().LogSkyrimConstantBufferSnapshot(
                 draw_sequence, stage, index, binding.gpu_address, binding.size, capture_size,
-                binding.generation, bytes, read_ok);
+                binding.generation, bytes, read_attempted);
         }
     }
 }

@@ -250,6 +250,18 @@ public:
         return image_ranges;
     }
 
+    [[nodiscard]] const std::array<VkImageView, 9>& ImageViewHandles() const noexcept {
+        return image_view_handles;
+    }
+
+    [[nodiscard]] const std::array<PixelFormat, 9>& ImageFormats() const noexcept {
+        return image_formats;
+    }
+
+    [[nodiscard]] const std::array<VkExtent3D, 9>& ImageExtents() const noexcept {
+        return image_extents;
+    }
+
     [[nodiscard]] bool HasAspectColorBit(size_t index) const noexcept {
         return (image_ranges.at(rt_map[index]).aspectMask & VK_IMAGE_ASPECT_COLOR_BIT) != 0;
     }
@@ -289,6 +301,9 @@ private:
     u32 num_images = 0;
     std::array<VkImage, 9> images{};
     std::array<VkImageSubresourceRange, 9> image_ranges{};
+    std::array<VkImageView, 9> image_view_handles{};
+    std::array<PixelFormat, 9> image_formats{};
+    std::array<VkExtent3D, 9> image_extents{};
     std::array<size_t, NUM_RT> rt_map{};
     bool has_depth{};
     bool has_stencil{};

@@ -370,11 +370,12 @@ void GPULogger::LogSkyrimConstantBufferSnapshot(
             content_hash ^= byte;
             content_hash *= 1099511628211ULL;
         }
+        content_hash ^= static_cast<u64>(data.size());
+        content_hash *= 1099511628211ULL;
     }
 
-    const std::string payload_id = fmt::format(
-        "stage={}:slot={}:gpu_va={:#x}:bound={}:capture={}:bind_gen={}:hash={:#x}",
-        stage, index, gpu_address, bound_size, capture_size, binding_generation, content_hash);
+    const std::string payload_id =
+        fmt::format("bytes={}:content_hash={:#x}", read_ok ? data.size() : 0, content_hash);
     const auto mono = std::chrono::duration_cast<std::chrono::microseconds>(
         std::chrono::steady_clock::now().time_since_epoch());
     const auto wall = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -382,11 +383,11 @@ void GPULogger::LogSkyrimConstantBufferSnapshot(
 
     WriteToLog(fmt::format(
         "[{}] [SkyrimCBDraw] wall_ms={} draw_seq={} stage={} slot={} gpu_va={:#x} "
-        "bound_size={} capture_size={} binding_generation={} read={} payload_hash={:#x} "
-        "payload_id={}\n",
+        "bound_size={} capture_size={} binding_generation={} read={} payload_bytes={} "
+        "payload_hash={:#x} payload_id={}\n",
         FormatTimestamp(mono), wall, draw_sequence, stage, index, gpu_address, bound_size,
-        capture_size, binding_generation, read_ok ? "attempted" : "skipped", content_hash,
-        payload_id));
+        capture_size, binding_generation, read_ok ? "attempted" : "skipped",
+        read_ok ? data.size() : 0, content_hash, payload_id));
 
     bool write_payload = false;
     if (read_ok) {

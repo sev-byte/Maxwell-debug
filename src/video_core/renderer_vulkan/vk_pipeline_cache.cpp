@@ -883,21 +883,27 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
         device.SaveShader(code);
         modules[stage_index] = BuildShader(device, code);
 
-        // Text log + .spv dump. Text log is gated by gpu_log_level != Off; .spv dump
-        // is independent and gated only by gpu_log_shader_dumps.
+        // Dump the exact runtime words just passed to BuildShader; these may differ
+        // from an archived SPIR-V module sharing the same guest hash.
+        const u64 guest_shader_hash = key.unique_hashes[index];
+        const bool is_v6_runtime_target =
+            (guest_shader_hash == 0x23b2024b1d37cbf9ULL && stage_index == 0) ||
+            (guest_shader_hash == 0xd51dd8e22a73bdd4ULL && stage_index == 4) ||
+            (guest_shader_hash == 0x331f0de4dc79b7baULL && stage_index == 4);
         const bool should_log = GPU::Logging::IsActive();
         const bool should_dump = Settings::values.gpu_log_shader_dumps.GetValue();
-        if (should_log || should_dump) {
+        if (should_log || should_dump || is_v6_runtime_target) {
             static constexpr std::array stage_names{"vertex", "tess_control", "tess_eval", "geometry", "fragment"};
             const std::string shader_name = fmt::format("shader_{:016x}_{}", key.unique_hashes[index], stage_names[stage_index]);
             if (should_log) {
-                const std::string shader_info = fmt::format("SPIR-V size: {} bytes, hash: {:016x}",
-                    code.size() * sizeof(u32), key.unique_hashes[index]);
+                const std::string shader_info = fmt::format(
+                    "SPIR-V size: {} bytes, guest_shader_hash: {:016x} runtime_dump={}",
+                    code.size() * sizeof(u32), guest_shader_hash, is_v6_runtime_target);
                 GPU::Logging::GPULogger::GetInstance().LogShaderCompilation(shader_name, shader_info);
             }
-            if (should_dump) {
-                GPU::Logging::DumpSpirvShader(key.unique_hashes[index],
-                                              std::span<const u32>(code.data(), code.size()));
+            if (should_dump || is_v6_runtime_target) {
+                GPU::Logging::DumpSpirvShader(
+                    guest_shader_hash, std::span<const u32>(code.data(), code.size()));
             }
         }
 

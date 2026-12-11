@@ -108,18 +108,41 @@ void Scheduler::BeginRenderPassImpl(const Framebuffer* framebuffer, VkRenderPass
         GPU::Logging::GPULogger::GetInstance().LogRenderPassBegin(render_pass_info);
     }
     if (GPU::Logging::IsActive()) {
-        std::string attachment_info = fmt::format(
-            "event=begin framebuffer={:#x} render_area={}x{} attachment_count={}",
-            reinterpret_cast<uintptr_t>(framebuffer_handle), render_area.width, render_area.height,
-            framebuffer->NumImages());
         const auto& images = framebuffer->Images();
+        const auto& image_views = framebuffer->ImageViewHandles();
+        const auto& image_formats = framebuffer->ImageFormats();
+        const auto& image_extents = framebuffer->ImageExtents();
         const auto& ranges = framebuffer->ImageRanges();
+        const auto& render_pass_key = framebuffer->RenderPassKeyBase();
+        std::string attachment_info = fmt::format(
+            "event=begin framebuffer={:#x} render_pass={:#x} subpass=0 "
+            "render_area={}x{} attachment_count={} color_count={} "
+            "depth_present={} stencil_present={} depth_format={} samples={} is_rescaled={}",
+            reinterpret_cast<uintptr_t>(framebuffer_handle),
+            reinterpret_cast<uintptr_t>(renderpass), render_area.width, render_area.height,
+            framebuffer->NumImages(), framebuffer->NumColorBuffers(),
+            framebuffer->HasAspectDepthBit(), framebuffer->HasAspectStencilBit(),
+            static_cast<u32>(render_pass_key.depth_format),
+            static_cast<u32>(framebuffer->Samples()), framebuffer->IsRescaled());
         for (u32 i = 0; i < framebuffer->NumImages(); ++i) {
             const auto& range = ranges[i];
+            const char* role = (range.aspectMask & VK_IMAGE_ASPECT_COLOR_BIT) != 0
+                                   ? "colour"
+                                   : ((range.aspectMask & VK_IMAGE_ASPECT_DEPTH_BIT) != 0
+                                          ? ((range.aspectMask & VK_IMAGE_ASPECT_STENCIL_BIT) != 0
+                                                 ? "depth_stencil" : "depth")
+                                          : ((range.aspectMask & VK_IMAGE_ASPECT_STENCIL_BIT) != 0
+                                                 ? "stencil" : "other"));
             attachment_info += fmt::format(
-                " attachment{}={{image={:#x},aspect={:#x},mip={},mips={},layer={},layers={}}}",
-                i, reinterpret_cast<uintptr_t>(images[i]), range.aspectMask, range.baseMipLevel,
-                range.levelCount, range.baseArrayLayer, range.layerCount);
+                " attachment{}={{role={},image={:#x},image_view={:#x},format={},"
+                "width={},height={},depth={},samples={},aspect={:#x},mip={},mips={},"
+                "layer={},layers={}}}",
+                i, role, reinterpret_cast<uintptr_t>(images[i]),
+                reinterpret_cast<uintptr_t>(image_views[i]),
+                static_cast<u32>(image_formats[i]), image_extents[i].width,
+                image_extents[i].height, image_extents[i].depth,
+                static_cast<u32>(framebuffer->Samples()), range.aspectMask,
+                range.baseMipLevel, range.levelCount, range.baseArrayLayer, range.layerCount);
         }
         attachment_info += fmt::format(" clear_value_count={}", clear_value_count);
         for (u32 i = 0; i < clear_value_count; ++i) {

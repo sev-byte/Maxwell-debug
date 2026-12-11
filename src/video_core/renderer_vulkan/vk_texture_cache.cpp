@@ -2997,6 +2997,15 @@ void Framebuffer::CreateFramebuffer(TextureCacheRuntime& runtime,
         num_layers = (std::max)(num_layers, color_buffer->range.extent.layers);
         images[num_images] = color_buffer->ImageHandle();
         image_ranges[num_images] = MakeSubresourceRange(color_buffer);
+        image_view_handles[num_images] = color_buffer->RenderTarget();
+        image_formats[num_images] = color_buffer->format;
+        image_extents[num_images] = VkExtent3D{
+            .width = is_rescaled ? resolution.ScaleUp(color_buffer->size.width)
+                                 : color_buffer->size.width,
+            .height = is_rescaled ? resolution.ScaleUp(color_buffer->size.height)
+                                  : color_buffer->size.height,
+            .depth = color_buffer->size.depth,
+        };
         rt_map[index] = num_images;
         samples = color_buffer->Samples();
         ++num_images;
@@ -3015,6 +3024,15 @@ void Framebuffer::CreateFramebuffer(TextureCacheRuntime& runtime,
         images[num_images] = depth_buffer->ImageHandle();
         const VkImageSubresourceRange subresource_range = MakeSubresourceRange(depth_buffer);
         image_ranges[num_images] = subresource_range;
+        image_view_handles[num_images] = depth_buffer->RenderTarget();
+        image_formats[num_images] = depth_buffer->format;
+        image_extents[num_images] = VkExtent3D{
+            .width = is_rescaled ? resolution.ScaleUp(depth_buffer->size.width)
+                                 : depth_buffer->size.width,
+            .height = is_rescaled ? resolution.ScaleUp(depth_buffer->size.height)
+                                  : depth_buffer->size.height,
+            .depth = depth_buffer->size.depth,
+        };
         samples = depth_buffer->Samples();
         ++num_images;
         has_depth = (subresource_range.aspectMask & VK_IMAGE_ASPECT_DEPTH_BIT) != 0;
