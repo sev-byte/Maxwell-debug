@@ -415,7 +415,7 @@ void RasterizerVulkan::Draw(bool is_indexed, u32 instance_count) {
                         "d51_depth_bias_constant={} d51_depth_bias_slope={} "
                         "d51_depth_bias_clamp={} d51_stencil_test_enable={} "
                         "d51_rasterizer_discard={} d51_dynamic_viewport_scissor=1",
-                        regs.depth_test_enable, regs.depth_write_enable,
+                        regs.depth_test_enable, regs.depth_write_enabled,
                         static_cast<u32>(regs.depth_test_func), depth_bias_enabled,
                         regs.depth_bias / 2.0f, regs.slope_scale_depth_bias,
                         regs.depth_bias_clamp, regs.stencil_enable, regs.rasterize_enable == 0);
