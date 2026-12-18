@@ -187,8 +187,8 @@ private:
 
     // Helper functions
     void WriteToLog(const std::string& message);
-    void AppendSkyrimCaptureEvent(const char* kind, const std::string& message,
-                                  const std::string& payload_id = {});
+    u64 AppendSkyrimCaptureEvent(const char* kind, const std::string& message,
+                                 const std::string& payload_id = {});
     void FlushSkyrimCaptureWindowLocked();
 
     struct SkyrimCaptureEvent {
