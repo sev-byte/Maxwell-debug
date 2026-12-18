@@ -15,6 +15,7 @@
 #include <bit>
 #include <numeric>
 #include "common/cityhash.h"
+#include "common/scm_rev.h"
 #include "common/fs/fs.h"
 #include "common/fs/path_util.h"
 #include "common/thread_worker.h"
@@ -904,6 +905,16 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
             if (should_dump || is_v6_runtime_target) {
                 GPU::Logging::DumpSpirvShader(
                     guest_shader_hash, std::span<const u32>(code.data(), code.size()));
+            }
+            if (is_v6_runtime_target) {
+                const auto runtime_bytes = std::span<const u8>(
+                    reinterpret_cast<const u8*>(code.data()), code.size() * sizeof(u32));
+                const std::string translator = fmt::format(
+                    "EmitSPIRV;build_id={};git_commit={}", Common::g_build_id,
+                    Common::g_scm_rev);
+                GPU::Logging::GPULogger::GetInstance().LogSkyrimRuntimeShader(
+                    guest_shader_hash, stage_names[stage_index], runtime_bytes,
+                    translator.c_str());
             }
         }
 
