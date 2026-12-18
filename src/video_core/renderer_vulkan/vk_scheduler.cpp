@@ -113,36 +113,90 @@ void Scheduler::BeginRenderPassImpl(const Framebuffer* framebuffer, VkRenderPass
         const auto& image_formats = framebuffer->ImageFormats();
         const auto& image_extents = framebuffer->ImageExtents();
         const auto& ranges = framebuffer->ImageRanges();
-        const auto& render_pass_key = framebuffer->RenderPassKeyBase();
+        const RenderPassKey render_pass_key = framebuffer->RenderPassKeyFor(renderpass);
         std::string attachment_info = fmt::format(
             "event=begin framebuffer={:#x} render_pass={:#x} subpass=0 "
-            "render_area={}x{} attachment_count={} color_count={} "
-            "depth_present={} stencil_present={} depth_format={} samples={} is_rescaled={}",
+            "render_area={}x{} primary_attachment_count={} color_count={} "
+            "depth_present={} stencil_present={} depth_format={} samples={} is_rescaled={} "
+            "resolve_color={} resolve_depth_stencil={} resolve_attachment_count={}",
             reinterpret_cast<uintptr_t>(framebuffer_handle),
             reinterpret_cast<uintptr_t>(renderpass), render_area.width, render_area.height,
             framebuffer->NumImages(), framebuffer->NumColorBuffers(),
             framebuffer->HasAspectDepthBit(), framebuffer->HasAspectStencilBit(),
             static_cast<u32>(render_pass_key.depth_format),
-            static_cast<u32>(framebuffer->Samples()), framebuffer->IsRescaled());
+            static_cast<u32>(framebuffer->Samples()), framebuffer->IsRescaled(),
+            render_pass_key.resolve_color, render_pass_key.resolve_depth_stencil,
+            framebuffer->NumResolveAttachments());
+        size_t next_color_slot = 0;
         for (u32 i = 0; i < framebuffer->NumImages(); ++i) {
             const auto& range = ranges[i];
-            const char* role = (range.aspectMask & VK_IMAGE_ASPECT_COLOR_BIT) != 0
-                                   ? "colour"
-                                   : ((range.aspectMask & VK_IMAGE_ASPECT_DEPTH_BIT) != 0
-                                          ? ((range.aspectMask & VK_IMAGE_ASPECT_STENCIL_BIT) != 0
-                                                 ? "depth_stencil" : "depth")
-                                          : ((range.aspectMask & VK_IMAGE_ASPECT_STENCIL_BIT) != 0
-                                                 ? "stencil" : "other"));
+            const bool is_color = (range.aspectMask & VK_IMAGE_ASPECT_COLOR_BIT) != 0;
+            const bool is_depth = (range.aspectMask & VK_IMAGE_ASPECT_DEPTH_BIT) != 0;
+            const bool is_stencil = (range.aspectMask & VK_IMAGE_ASPECT_STENCIL_BIT) != 0;
+            const char* role = is_color ? "colour"
+                               : (is_depth && is_stencil) ? "depth_stencil"
+                               : is_depth ? "depth"
+                               : is_stencil ? "stencil" : "other";
+            const char* load_op = "LOAD";
+            const char* store_op = "STORE";
+            const char* stencil_load_op = is_stencil ? "LOAD" : "not_applicable";
+            const char* stencil_store_op = is_stencil ? "STORE" : "not_applicable";
+            s32 color_slot = -1;
+            if (is_color) {
+                while (next_color_slot < render_pass_key.color_formats.size() &&
+                       render_pass_key.color_formats[next_color_slot] ==
+                           VideoCore::Surface::PixelFormat::Invalid) {
+                    ++next_color_slot;
+                }
+                if (next_color_slot < render_pass_key.color_formats.size()) {
+                    color_slot = static_cast<s32>(next_color_slot);
+                    load_op = (render_pass_key.color_clear_mask & (1U << next_color_slot)) != 0
+                                  ? "CLEAR" : "LOAD";
+                    store_op = (render_pass_key.color_discard_mask & (1U << next_color_slot)) != 0
+                                   ? "DONT_CARE" : "STORE";
+                    ++next_color_slot;
+                }
+            } else if (is_depth || is_stencil) {
+                load_op = render_pass_key.depth_stencil_clear ? "CLEAR" : "LOAD";
+                store_op = render_pass_key.depth_stencil_discard ? "DONT_CARE" : "STORE";
+                stencil_load_op = is_stencil ? load_op : "not_applicable";
+                stencil_store_op = is_stencil ? store_op : "not_applicable";
+            }
             attachment_info += fmt::format(
-                " attachment{}={{role={},image={:#x},image_view={:#x},format={},"
-                "width={},height={},depth={},samples={},aspect={:#x},mip={},mips={},"
-                "layer={},layers={}}}",
-                i, role, reinterpret_cast<uintptr_t>(images[i]),
+                " attachment{}={{role={},resolve=false,color_slot={},image={:#x},"
+                "image_view={:#x},format={},width={},height={},depth={},samples={},"
+                "aspect={:#x},mip={},mips={},layer={},layers={},load_op={},store_op={},"
+                "stencil_load_op={},stencil_store_op={}}}",
+                i, role, color_slot, reinterpret_cast<uintptr_t>(images[i]),
                 reinterpret_cast<uintptr_t>(image_views[i]),
                 static_cast<u32>(image_formats[i]), image_extents[i].width,
                 image_extents[i].height, image_extents[i].depth,
                 static_cast<u32>(framebuffer->Samples()), range.aspectMask,
-                range.baseMipLevel, range.levelCount, range.baseArrayLayer, range.layerCount);
+                range.baseMipLevel, range.levelCount, range.baseArrayLayer, range.layerCount,
+                load_op, store_op, stencil_load_op, stencil_store_op);
+        }
+        const auto& resolve_images = framebuffer->ResolveImages();
+        const auto& resolve_views = framebuffer->ResolveImageViews();
+        const auto& resolve_formats = framebuffer->ResolveFormats();
+        const auto& resolve_extents = framebuffer->ResolveExtents();
+        const auto& resolve_aspects = framebuffer->ResolveAspects();
+        const auto& resolve_layers = framebuffer->ResolveLayers();
+        for (u32 i = 0; i < framebuffer->NumResolveAttachments(); ++i) {
+            const auto& aspect = resolve_aspects[i];
+            const char* role = (aspect & VK_IMAGE_ASPECT_COLOR_BIT) != 0
+                                   ? "resolve_colour"
+                                   : ((aspect & VK_IMAGE_ASPECT_DEPTH_BIT) != 0
+                                          ? ((aspect & VK_IMAGE_ASPECT_STENCIL_BIT) != 0
+                                                 ? "resolve_depth_stencil" : "resolve_depth")
+                                          : "resolve_other");
+            attachment_info += fmt::format(
+                " resolve_attachment{}={{role={},resolve=true,image={:#x},image_view={:#x},"
+                "vk_format={},width={},height={},depth={},samples=1,aspect={:#x},"
+                "mip=0,mips=1,layer=0,layers={},load_op=DONT_CARE,store_op=STORE}}",
+                i, role, reinterpret_cast<uintptr_t>(resolve_images[i]),
+                reinterpret_cast<uintptr_t>(resolve_views[i]),
+                static_cast<u32>(resolve_formats[i]), resolve_extents[i].width,
+                resolve_extents[i].height, resolve_extents[i].depth, aspect, resolve_layers[i]);
         }
         attachment_info += fmt::format(" clear_value_count={}", clear_value_count);
         for (u32 i = 0; i < clear_value_count; ++i) {
