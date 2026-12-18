@@ -132,6 +132,7 @@ public:
                                                        VkImageAspectFlags aspect_mask);
 
     [[nodiscard]] const ResolveShadow* GetValidResolveShadow(VkImage msaa_image) const;
+    [[nodiscard]] const ResolveShadow* GetResolveShadowInfo(VkImage msaa_image) const;
 
     void InvalidateResolveShadow(VkImage msaa_image);
 
