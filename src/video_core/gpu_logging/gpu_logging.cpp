@@ -360,11 +360,13 @@ void GPULogger::LogSkyrimFrameBoundary() {
             .event_id = mark_event_id,
             .kind = "mark",
             .line = fmt::format(
-                "[{}] [SkyrimCapture] event_id={} frame_id={} wall_ms={} type=mark "
-                "mark_frame={} monotonic_us={} pre_frames_target=600 post_frames_target=60\n",
-                FormatTimestamp(mono), mark_event_id, skyrim_frame_id, wall,
-                skyrim_mark_frame_id, mono.count()),
+                "[{}] [SkyrimCapture] event_id={} frame_id={} config_id={} wall_ms={} "
+                "type=mark mark_frame={} monotonic_us={} pre_frames_target=600 "
+                "post_frames_target=60\\n",
+                FormatTimestamp(mono), mark_event_id, skyrim_frame_id,
+                skyrim_config_event_id, wall, skyrim_mark_frame_id, mono.count()),
         });
+        ++skyrim_mark_events;
         skyrim_capture_event_count.fetch_add(1, std::memory_order_relaxed);
     }
 
@@ -701,8 +703,10 @@ void GPULogger::LogSkyrim331FAnnotations(u64 draw_sequence, std::span<const u8> 
         std::memcpy(&loop_bound, cb5.data() + 484, sizeof(loop_bound));
     }
     u32 loop_trip_count = 0;
-    if (std::isfinite(loop_bound) && loop_bound > 0.0f) {
-        loop_trip_count = static_cast<u32>(std::ceil((std::min)(loop_bound, 4.0f)));
+    if (!std::isnan(loop_bound) && loop_bound > 0.0f) {
+        loop_trip_count = loop_bound >= 4.0f
+                              ? 4U
+                              : static_cast<u32>(std::ceil(loop_bound));
     }
     std::string offsets;
     for (u32 n = 0; n < loop_trip_count; ++n) {
@@ -741,7 +745,7 @@ void GPULogger::LogSkyrim331FAnnotations(u64 draw_sequence, std::span<const u8> 
                     "second_stage_slot_values=[1304,1328,1344,1368] "
                     "second_stage_resolution=not_resolved "
                     "cb5_vectors16_29_bytes={} cb5_vectors16_29={} "
-                    "cb5_vec30_y_raw={:#x} cb5_vec30_y_float={} loop_trip_count={} "
+                    "cb5_vec30_y_raw={:#x} cb5_vec30_y_float={} shader_loop_trip_count={} "
                     "loop_offsets={} B_w=not_read "
                     "cb5_80_84_88_raw=[{:#x},{:#x},{:#x}] "
                     "cb5_80_84_88_float=[{},{},{}] "
@@ -1162,20 +1166,22 @@ void GPULogger::LogPipelineStateChange(const std::string& state_info) {
         std::lock_guard lock(state_mutex);
         stored_pipeline_state = state_info;
     }
-    if (current_level < LogLevel::Verbose) {
-        return;
-    }
 
+    // Exact 331f/d51 pipeline-key joins are capture evidence, not optional verbose
+    // API diagnostics, so preserve them at every active GPU log level.
     if (state_info.find("pipeline_key_hash=") != std::string::npos &&
         (state_info.find("0xd51dd8e22a73bdd4") != std::string::npos ||
          state_info.find("0x331f0de4dc79b7ba") != std::string::npos)) {
         AppendSkyrimCaptureEvent("pipeline", state_info);
         return;
     }
+    if (current_level < LogLevel::Verbose) {
+        return;
+    }
 
     const auto timestamp = std::chrono::duration_cast<std::chrono::microseconds>(
         std::chrono::steady_clock::now().time_since_epoch());
-    WriteToLog(fmt::format("[{}] [Pipeline] State change: {}\n",
+    WriteToLog(fmt::format("[{}] [Pipeline] State change: {}\\n",
                            FormatTimestamp(timestamp), state_info));
 }
 
