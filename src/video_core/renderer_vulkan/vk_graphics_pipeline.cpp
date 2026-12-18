@@ -603,7 +603,7 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
                 extent.width, extent.height, extent.depth, range.base.level,
                 range.extent.levels, range.base.layer, range.extent.layers, view_flags,
                 image_view.invalidation_tick, image_view.modification_tick,
-                trace.is_read, trace.is_written);
+                trace.is_read, trace.is_written, image_view.IsRescaled());
         }
     }
 
