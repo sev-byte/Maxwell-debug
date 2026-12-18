@@ -3075,9 +3075,22 @@ void Framebuffer::CreateFramebuffer(TextureCacheRuntime& runtime,
             const VkFormat vk_format =
                 MaxwellToVK::SurfaceFormat(runtime.device, FormatType::Optimal, true, format).format;
             const VkImage msaa_image = images[rt_map[index]];
-            attachments.push_back(runtime.GetOrCreateResolveShadow(
-                msaa_image, vk_format, render_area, layers, VK_IMAGE_ASPECT_COLOR_BIT));
+            const VkImageView resolve_view = runtime.GetOrCreateResolveShadow(
+                msaa_image, vk_format, render_area, layers, VK_IMAGE_ASPECT_COLOR_BIT);
+            attachments.push_back(resolve_view);
             resolve_shadow_images[num_resolve_shadows++] = msaa_image;
+            if (const auto* shadow = runtime.GetValidResolveShadow(msaa_image)) {
+                const u32 resolve_index = num_resolve_attachments++;
+                resolve_image_handles[resolve_index] = *shadow->image;
+                resolve_image_view_handles[resolve_index] = *shadow->view;
+                resolve_image_formats[resolve_index] = shadow->format;
+                resolve_image_extents[resolve_index] = VkExtent3D{
+                    .width = shadow->extent.width,
+                    .height = shadow->extent.height,
+                    .depth = 1,
+                };
+                resolve_image_aspects[resolve_index] = shadow->aspect_mask;
+            }
         }
     }
 
@@ -3087,9 +3100,22 @@ void Framebuffer::CreateFramebuffer(TextureCacheRuntime& runtime,
             MaxwellToVK::SurfaceFormat(runtime.device, FormatType::Optimal, true,
                                        renderpass_key.depth_format)
                 .format;
-        attachments.push_back(runtime.GetOrCreateResolveShadow(depth_image, vk_format, render_area,
-                                                               layers, depth_aspect_mask));
+        const VkImageView resolve_view = runtime.GetOrCreateResolveShadow(
+            depth_image, vk_format, render_area, layers, depth_aspect_mask);
+        attachments.push_back(resolve_view);
         resolve_shadow_images[num_resolve_shadows++] = depth_image;
+        if (const auto* shadow = runtime.GetValidResolveShadow(depth_image)) {
+            const u32 resolve_index = num_resolve_attachments++;
+            resolve_image_handles[resolve_index] = *shadow->image;
+            resolve_image_view_handles[resolve_index] = *shadow->view;
+            resolve_image_formats[resolve_index] = shadow->format;
+            resolve_image_extents[resolve_index] = VkExtent3D{
+                .width = shadow->extent.width,
+                .height = shadow->extent.height,
+                .depth = 1,
+            };
+            resolve_image_aspects[resolve_index] = shadow->aspect_mask;
+        }
     }
 
     num_color_buffers = static_cast<u32>(num_colors);
@@ -3104,6 +3130,25 @@ void Framebuffer::CreateFramebuffer(TextureCacheRuntime& runtime,
         .height = render_area.height,
         .layers = static_cast<u32>((std::max)(num_layers, 1)),
     });
+}
+
+RenderPassKey Framebuffer::RenderPassKeyFor(VkRenderPass active_render_pass) const noexcept {
+    if (active_render_pass == renderpass) {
+        return render_pass_key;
+    }
+    for (u32 index = 0; index < num_memoized_variants; ++index) {
+        if (variant_render_passes[index] != active_render_pass) {
+            continue;
+        }
+        const u32 key = variant_keys[index];
+        RenderPassKey effective = render_pass_key;
+        effective.color_clear_mask = key & 0xffU;
+        effective.color_discard_mask = (key >> 8) & 0xffU;
+        effective.depth_stencil_clear = ((key >> 16) & 1U) != 0;
+        effective.depth_stencil_discard = ((key >> 17) & 1U) != 0;
+        return effective;
+    }
+    return render_pass_key;
 }
 
 void Framebuffer::MarkResolveShadowsUpToDate() const {
