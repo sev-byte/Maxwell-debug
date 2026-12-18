@@ -12,11 +12,14 @@ import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.RadioGroup
 import android.widget.TextView
+import android.widget.Toast
+import com.google.android.material.button.MaterialButton
 import androidx.drawerlayout.widget.DrawerLayout
 import com.google.android.material.color.MaterialColors
 import com.google.android.material.materialswitch.MaterialSwitch
 import org.yuzu.yuzu_emu.R
 import org.yuzu.yuzu_emu.YuzuApplication
+import org.yuzu.yuzu_emu.NativeLibrary
 import org.yuzu.yuzu_emu.features.settings.model.BooleanSetting
 import org.yuzu.yuzu_emu.features.settings.model.IntSetting
 import org.yuzu.yuzu_emu.fragments.EmulationFragment
@@ -49,6 +52,22 @@ class QuickSettings(val emulationFragment: EmulationFragment) {
         } else {
             NativeConfig.saveGlobalConfig()
         }
+    }
+
+    fun addSkyrimCaptureMark(container: ViewGroup) {
+        val button = MaterialButton(emulationFragment.requireContext())
+        button.text = "Mark GPU capture (600 frames before / 60 after)"
+        button.isAllCaps = false
+        button.setOnClickListener {
+            val marked = NativeLibrary.markSkyrimCapture()
+            val message = if (marked) {
+                "Capture marked. Keep the scene running for 60 more frames."
+            } else {
+                "Capture mark unavailable: GPU logging is off or a capture is already active."
+            }
+            Toast.makeText(emulationFragment.requireContext(), message, Toast.LENGTH_LONG).show()
+        }
+        container.addView(button)
     }
 
     fun addPerGameConfigStatusIndicator(container: ViewGroup) {
