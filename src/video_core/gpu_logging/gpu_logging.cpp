@@ -3,19 +3,19 @@
 
 #include "video_core/gpu_logging/gpu_logging.h"
 
-#include <fmt/format.h>
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstring>
 #include <mutex>
 #include <ranges>
 #include <string_view>
-#include <cstring>
-#include <openssl/sha.h>
-#include <cmath>
-#include <cstring>
-#include <openssl/sha.h>
 #include <thread>
+#include <tuple>
 #include <unordered_set>
+
+#include <fmt/format.h>
+#include <openssl/sha.h>
 
 #include "common/fs/file.h"
 #include "common/fs/fs.h"
@@ -231,8 +231,9 @@ u64 GPULogger::AppendSkyrimCaptureEvent(const char* kind, const std::string& mes
 
     const u64 event_id = ++skyrim_next_event_id;
     const std::string line = fmt::format(
-        "[{}] [SkyrimCapture] event_id={} frame_id={} wall_ms={} type={} {}\n",
-        FormatTimestamp(mono), event_id, skyrim_frame_id, wall, kind, message);
+        "[{}] [SkyrimCapture] event_id={} frame_id={} config_id={} wall_ms={} type={} {}\n",
+        FormatTimestamp(mono), event_id, skyrim_frame_id, skyrim_config_event_id, wall,
+        kind, message);
     skyrim_capture_events.push_back(SkyrimCaptureEvent{
         .frame_id = skyrim_frame_id,
         .event_id = event_id,
@@ -244,9 +245,11 @@ u64 GPULogger::AppendSkyrimCaptureEvent(const char* kind, const std::string& mes
 
     if (std::string_view(kind) == "draw") {
         ++skyrim_draw_events;
-    } else if (std::string_view(kind) == "cb") {
+    } else if (std::string_view(kind) == "cb" ||
+               std::string_view(kind) == "cb1_integrity") {
         ++skyrim_cb_events;
-        if (message.find("read=skipped") != std::string::npos) {
+        if (message.find("read_skipped") != std::string::npos ||
+            message.find("read=skipped") != std::string::npos) {
             ++skyrim_skipped_cb_events;
         }
     } else if (std::string_view(kind) == "resource") {
@@ -255,6 +258,27 @@ u64 GPULogger::AppendSkyrimCaptureEvent(const char* kind, const std::string& mes
         ++skyrim_attachment_events;
     } else if (std::string_view(kind) == "payload") {
         ++skyrim_payload_events;
+    } else if (std::string_view(kind) == "mark") {
+        ++skyrim_mark_events;
+    }
+
+    if (std::string_view(kind) == "draw" &&
+        message.find("0xd51dd8e22a73bdd4") != std::string::npos) {
+        const auto token = [&message](std::string_view name) {
+            const size_t start = message.find(name);
+            if (start == std::string::npos) {
+                return std::string{"unavailable"};
+            }
+            const size_t value_start = start + name.size();
+            const size_t end = message.find_first_of(" \t\r\n", value_start);
+            return message.substr(value_start, end == std::string::npos
+                                                   ? std::string::npos
+                                                   : end - value_start);
+        };
+        const std::string pipeline_key = token("pipeline_key_hash=");
+        const std::string caster = token("caster_identity=");
+        ++skyrim_d51_pipeline_draw_counts[{skyrim_frame_id, pipeline_key}];
+        ++skyrim_d51_caster_draw_counts[{skyrim_frame_id, pipeline_key, caster}];
     }
 
     constexpr size_t MAX_CAPTURE_EVENTS = 200000;
@@ -262,11 +286,23 @@ u64 GPULogger::AppendSkyrimCaptureEvent(const char* kind, const std::string& mes
         const auto& oldest = skyrim_capture_events.front();
         if (oldest.kind == "payload" && !oldest.payload_id.empty()) {
             skyrim_payload_ids.erase(oldest.payload_id);
+            ++skyrim_dropped_payload_events;
+        } else if (oldest.kind == "draw") {
+            ++skyrim_dropped_draw_events;
+        } else if (oldest.kind == "cb" || oldest.kind == "cb1_integrity") {
+            ++skyrim_dropped_cb_events;
+        } else if (oldest.kind == "resource") {
+            ++skyrim_dropped_resource_events;
         }
         skyrim_capture_events.pop_front();
         ++skyrim_dropped_events;
     }
     return event_id;
+}
+
+u64 GPULogger::CurrentSkyrimFrameId() const {
+    std::lock_guard lock{skyrim_capture_mutex};
+    return skyrim_frame_id;
 }
 
 bool GPULogger::RequestSkyrimCaptureMark() {
@@ -402,10 +438,24 @@ void GPULogger::FlushSkyrimCaptureWindowLocked() {
     WriteToLog(fmt::format(
         "[SkyrimCaptureSummary] mark_frame={} pre_frames={} post_frames={} "
         "draw_events={} cb_events={} resource_events={} attachment_events={} "
-        "payload_records={} skipped_cb_events={} dropped_events={}\n",
+        "payload_records={} mark_events={} skipped_cb_events={} dropped_events={} "
+        "dropped_draws={} dropped_cb={} dropped_resources={} dropped_payloads={}\n",
         skyrim_mark_frame_id, pre_frames, post_frames, skyrim_draw_events,
         skyrim_cb_events, skyrim_resource_events, skyrim_attachment_events,
-        skyrim_payload_events, skyrim_skipped_cb_events, skyrim_dropped_events));
+        skyrim_payload_events, skyrim_mark_events, skyrim_skipped_cb_events,
+        skyrim_dropped_events, skyrim_dropped_draw_events, skyrim_dropped_cb_events,
+        skyrim_dropped_resource_events, skyrim_dropped_payload_events));
+    for (const auto& [key, count] : skyrim_d51_pipeline_draw_counts) {
+        WriteToLog(fmt::format(
+            "[SkyrimD51PipelineDrawCount] frame_id={} pipeline_key_hash={} actual_draws={}\n",
+            key.first, key.second, count));
+    }
+    for (const auto& [key, count] : skyrim_d51_caster_draw_counts) {
+        WriteToLog(fmt::format(
+            "[SkyrimD51CasterDrawCount] frame_id={} pipeline_key_hash={} caster_identity={} "
+            "actual_draws={}\n",
+            std::get<0>(key), std::get<1>(key), std::get<2>(key), count));
+    }
 
     {
         std::lock_guard file_lock{file_mutex};
@@ -425,17 +475,31 @@ void GPULogger::FlushSkyrimCaptureWindowLocked() {
     skyrim_attachment_events = 0;
     skyrim_payload_events = 0;
     skyrim_skipped_cb_events = 0;
+    skyrim_dropped_draw_events = 0;
+    skyrim_dropped_cb_events = 0;
+    skyrim_dropped_resource_events = 0;
+    skyrim_dropped_payload_events = 0;
+    skyrim_mark_events = 0;
+    skyrim_d51_pipeline_draw_counts.clear();
+    skyrim_d51_caster_draw_counts.clear();
 }
 
-void GPULogger::LogSkyrimCaptureConfig(const std::string& config) {
+u64 GPULogger::LogSkyrimCaptureConfig(const std::string& config) {
     {
         std::lock_guard lock{skyrim_capture_mutex};
-        if (skyrim_capture_config_logged) {
-            return;
+        if (skyrim_config_event_id != 0) {
+            return skyrim_config_event_id;
         }
         skyrim_capture_config_logged = true;
     }
-    AppendSkyrimCaptureEvent("config", config);
+    const u64 event_id = AppendSkyrimCaptureEvent("config", config);
+    {
+        std::lock_guard lock{skyrim_capture_mutex};
+        skyrim_config_event_id = event_id;
+    }
+    // Preserve the immutable configuration outside the rolling window as well.
+    WriteToLog(fmt::format("[SkyrimSessionConfig] config_id={} {}\n", event_id, config));
+    return event_id;
 }
 
 void GPULogger::SetSkyrimCB1Target(u64 gpu_address, u64 cpu_address,
@@ -480,9 +544,11 @@ void GPULogger::ObserveSkyrimCB1Upload(u64 cpu_address, std::span<const u8> data
         const size_t source_offset = static_cast<size_t>(overlap_start - cpu_address);
         const size_t target_offset = static_cast<size_t>(overlap_start - target_start);
         const size_t amount = static_cast<size_t>(overlap_end - overlap_start);
-        if (overlap_start == target_start && overlap_end == target_end) {
-            skyrim_cb1_upload.valid.fill(false);
-        }
+        // Never combine bytes from different upload generations into a synthetic
+        // full payload. This observer emits only when one upload covers all 32 bytes.
+        skyrim_cb1_upload.valid.fill(false);
+        skyrim_cb1_upload.observed = false;
+        skyrim_cb1_upload.upload_event_id = 0;
         std::memcpy(skyrim_cb1_upload.bytes.data() + target_offset,
                     data.data() + source_offset, amount);
         std::fill_n(skyrim_cb1_upload.valid.begin() + target_offset, amount, true);
@@ -503,7 +569,7 @@ void GPULogger::ObserveSkyrimCB1Upload(u64 cpu_address, std::span<const u8> data
     const u64 event_id = AppendSkyrimCaptureEvent(
         "cb1_upload",
         fmt::format("gpu_va={:#x} binding_generation={} cpu_range={:#x}+32 "
-                    "source_buffer_cpu={:#x} host_buffer={:#x} host_offset={} "
+                    "source_resource_id={:#x} host_buffer={:#x} host_offset={} "
                     "bytes=32 payload_hash={:#x} data={}",
                     guest_address, binding_generation, cpu_address, source_identity,
                     resource, resource_offset, FnvHash(snapshot), bytes_hex));
@@ -594,17 +660,19 @@ void GPULogger::LogSkyrim331FAnnotations(u64 draw_sequence, std::span<const u8> 
     }
     u32 loop_trip_count = 0;
     if (std::isfinite(loop_bound) && loop_bound > 0.0f) {
-        loop_trip_count = (std::min)(4U, static_cast<u32>(std::ceil(loop_bound)));
+        loop_trip_count = static_cast<u32>(std::ceil((std::min)(loop_bound, 4.0f)));
     }
     std::string offsets;
     for (u32 n = 0; n < loop_trip_count; ++n) {
         if (!offsets.empty()) {
             offsets += ";";
         }
+        const u32 stride = 16 * n;
         offsets += fmt::format(
-            "n{}:Ax={:#x},Ay={:#x},Az={:#x},Aw={:#x},Bx={:#x},By={:#x},Bz={:#x},Bw=not_read",
-            n, 0x100 + 16 * n, 0x100 + 16 * n, 0x108 + 16 * n,
-            0x108 + 16 * n, 0x170 + 16 * n, 0x170 + 16 * n, 0x178 + 16 * n);
+            "n{}:Ax={:#x},Ay={:#x},Az={:#x},Aw={:#x},"
+            "Bx={:#x},By={:#x},Bz={:#x},Bw=not_read",
+            n, 0x100 + stride, 0x104 + stride, 0x108 + stride, 0x10c + stride,
+            0x170 + stride, 0x174 + stride, 0x178 + stride);
     }
     std::array<u32, 3> candle_raw{};
     std::array<float, 3> candle_float{};
@@ -617,7 +685,7 @@ void GPULogger::LogSkyrim331FAnnotations(u64 draw_sequence, std::span<const u8> 
     AppendSkyrimCaptureEvent(
         "331f_decode",
         fmt::format("draw_seq={} cb1_words=[{},{},{},{}] first_stage_slot_matches={} "
-                    "second_stage_slot_values=[1176,1200,1216,1240] "
+                    "second_stage_slot_values=[1304,1328,1344,1368] "
                     "second_stage_resolution=not_resolved "
                     "cb5_vectors16_29_bytes={} cb5_vectors16_29={} "
                     "cb5_vec30_y_raw={:#x} cb5_vec30_y_float={} loop_trip_count={} "
@@ -635,12 +703,13 @@ void GPULogger::LogSkyrim331FAnnotations(u64 draw_sequence, std::span<const u8> 
 void GPULogger::LogSkyrimRuntimeShader(u64 guest_shader_hash, const char* stage,
                                       std::span<const u8> runtime_bytes,
                                       const char* translator) {
-    AppendSkyrimCaptureEvent(
-        "runtime_shader",
-        fmt::format("guest_shader_hash={:#x} stage={} runtime_bytes={} runtime_sha256={} "
-                    "translator={}",
-                    guest_shader_hash, stage, runtime_bytes.size(),
-                    Sha256Hex(runtime_bytes), translator));
+    const std::string metadata = fmt::format(
+        "guest_shader_hash={:#x} stage={} runtime_bytes={} runtime_sha256={} translator={}",
+        guest_shader_hash, stage, runtime_bytes.size(), Sha256Hex(runtime_bytes), translator);
+    AppendSkyrimCaptureEvent("runtime_shader", metadata);
+    // The rolling window may begin after a shader was compiled; retain the exact
+    // runtime identity/size/digest as a durable record in the session log too.
+    WriteToLog(fmt::format("[SkyrimRuntimeShader] {}\n", metadata));
 }
 
 void GPULogger::LogVulkanCall(const std::string& call_name, const std::string& params,
