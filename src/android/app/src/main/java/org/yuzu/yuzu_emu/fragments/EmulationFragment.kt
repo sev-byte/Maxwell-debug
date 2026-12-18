@@ -1179,6 +1179,9 @@ class EmulationFragment : Fragment(), SurfaceHolder.Callback {
                 quickSettings.addPerGameConfigStatusIndicator(container)
             }
 
+            quickSettings.addSkyrimCaptureMark(container)
+            quickSettings.addDivider(container)
+
             lateinit var slowSpeed: MaterialSwitch
             lateinit var turboSpeed: MaterialSwitch
 
