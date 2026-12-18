@@ -248,6 +248,10 @@ public:
         return resolve_image_aspects;
     }
 
+    [[nodiscard]] const std::array<u32, 9>& ResolveLayers() const noexcept {
+        return resolve_image_layers;
+    }
+
     [[nodiscard]] VkRenderPass RenderPassVariant(u32 color_clear_mask, bool depth_stencil_clear,
                                                  u32 color_discard_mask,
                                                  bool depth_stencil_discard) const;
@@ -340,6 +344,7 @@ private:
     std::array<VkFormat, 9> resolve_image_formats{};
     std::array<VkExtent3D, 9> resolve_image_extents{};
     std::array<VkImageAspectFlags, 9> resolve_image_aspects{};
+    std::array<u32, 9> resolve_image_layers{};
     u32 num_resolve_shadows = 0;
     u32 num_resolve_attachments = 0;
     TextureCacheRuntime* runtime_ptr{nullptr};
