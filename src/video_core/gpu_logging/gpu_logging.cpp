@@ -5,6 +5,9 @@
 
 #include <fmt/format.h>
 #include <mutex>
+#include <cmath>
+#include <cstring>
+#include <openssl/sha.h>
 #include <thread>
 #include <unordered_set>
 
@@ -16,6 +19,26 @@
 #include "common/settings.h"
 
 namespace GPU::Logging {
+
+namespace {
+std::string HexEncode(std::span<const u8> bytes) {
+    constexpr char hex[] = "0123456789abcdef";
+    std::string result;
+    result.reserve(bytes.size() * 2);
+    for (const u8 byte : bytes) {
+        result.push_back(hex[byte >> 4]);
+        result.push_back(hex[byte & 0x0f]);
+    }
+    return result;
+}
+
+std::string Sha256Hex(std::span<const u8> bytes) {
+    std::array<unsigned char, SHA256_DIGEST_LENGTH> digest{};
+    SHA256(bytes.data(), bytes.size(), digest.data());
+    return HexEncode(std::span<const u8>(reinterpret_cast<const u8*>(digest.data()),
+                                         digest.size()));
+}
+} // namespace
 
 // Static instance
 static GPULogger* g_instance = nullptr;
@@ -162,6 +185,436 @@ void GPULogger::Shutdown() {
 
     initialized = false;
     LOG_INFO(Render_Vulkan, "[GPU Logging] Shutdown complete");
+}
+
+u64 GPULogger::AppendSkyrimCaptureEvent(const char* kind, const std::string& message,
+                                         const std::string& payload_id) {
+    if (!initialized || current_level == LogLevel::Off) {
+        return 0;
+    }
+    const auto now = std::chrono::steady_clock::now();
+    const auto mono = std::chrono::duration_cast<std::chrono::microseconds>(
+        now.time_since_epoch());
+    const auto wall = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+    std::lock_guard lock{skyrim_capture_mutex};
+
+    if (std::string_view(kind) == "payload" &&
+        !skyrim_payload_ids.insert(payload_id).second) {
+        return 0;
+    }
+
+    const u64 event_id = ++skyrim_next_event_id;
+    const std::string line = fmt::format(
+        "[{}] [SkyrimCapture] event_id={} frame_id={} wall_ms={} type={} {}\n",
+        FormatTimestamp(mono), event_id, skyrim_frame_id, wall, kind, message);
+    skyrim_capture_events.push_back(SkyrimCaptureEvent{
+        .frame_id = skyrim_frame_id,
+        .event_id = event_id,
+        .kind = kind,
+        .payload_id = payload_id,
+        .line = line,
+    });
+    skyrim_capture_event_count.fetch_add(1, std::memory_order_relaxed);
+
+    if (std::string_view(kind) == "draw") {
+        ++skyrim_draw_events;
+    } else if (std::string_view(kind) == "cb") {
+        ++skyrim_cb_events;
+        if (message.find("read=skipped") != std::string::npos) {
+            ++skyrim_skipped_cb_events;
+        }
+    } else if (std::string_view(kind) == "resource") {
+        ++skyrim_resource_events;
+    } else if (std::string_view(kind) == "attachment") {
+        ++skyrim_attachment_events;
+    } else if (std::string_view(kind) == "payload") {
+        ++skyrim_payload_events;
+    }
+
+    constexpr size_t MAX_CAPTURE_EVENTS = 200000;
+    while (skyrim_capture_events.size() > MAX_CAPTURE_EVENTS) {
+        const auto& oldest = skyrim_capture_events.front();
+        if (oldest.kind == "payload" && !oldest.payload_id.empty()) {
+            skyrim_payload_ids.erase(oldest.payload_id);
+        }
+        skyrim_capture_events.pop_front();
+        ++skyrim_dropped_events;
+    }
+    return event_id;
+}
+
+bool GPULogger::RequestSkyrimCaptureMark() {
+    if (!initialized || current_level == LogLevel::Off) {
+        return false;
+    }
+    std::lock_guard lock{skyrim_capture_mutex};
+    if (skyrim_mark_requested || skyrim_mark_active) {
+        return false;
+    }
+    skyrim_mark_requested = true;
+    return true;
+}
+
+void GPULogger::LogSkyrimFrameBoundary() {
+    if (!initialized || current_level == LogLevel::Off) {
+        return;
+    }
+    const auto now = std::chrono::steady_clock::now();
+    const auto mono = std::chrono::duration_cast<std::chrono::microseconds>(
+        now.time_since_epoch());
+    const auto wall = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+
+    std::lock_guard lock{skyrim_capture_mutex};
+    ++skyrim_frame_id;
+    double interval_ms = 0.0;
+    if (skyrim_has_frame_time) {
+        interval_ms = std::chrono::duration<double, std::milli>(
+            now - skyrim_last_frame_time).count();
+        skyrim_frame_samples.push_back({skyrim_frame_id, interval_ms});
+    }
+    skyrim_last_frame_time = now;
+    skyrim_has_frame_time = true;
+
+    const u64 frame_event_id = ++skyrim_next_event_id;
+    skyrim_capture_events.push_back(SkyrimCaptureEvent{
+        .frame_id = skyrim_frame_id,
+        .event_id = frame_event_id,
+        .kind = "frame",
+        .line = fmt::format(
+            "[{}] [SkyrimCapture] event_id={} frame_id={} wall_ms={} type=frame_boundary "
+            "frame_interval_ms={}\n",
+            FormatTimestamp(mono), frame_event_id, skyrim_frame_id, wall, interval_ms),
+    });
+    skyrim_capture_event_count.fetch_add(1, std::memory_order_relaxed);
+
+    if (skyrim_mark_requested && !skyrim_mark_active) {
+        skyrim_mark_requested = false;
+        skyrim_mark_active = true;
+        skyrim_mark_frame_id = skyrim_frame_id;
+        const u64 mark_event_id = ++skyrim_next_event_id;
+        skyrim_capture_events.push_back(SkyrimCaptureEvent{
+            .frame_id = skyrim_frame_id,
+            .event_id = mark_event_id,
+            .kind = "mark",
+            .line = fmt::format(
+                "[{}] [SkyrimCapture] event_id={} frame_id={} wall_ms={} type=mark "
+                "mark_frame={} monotonic_us={} pre_frames_target=600 post_frames_target=60\n",
+                FormatTimestamp(mono), mark_event_id, skyrim_frame_id, wall,
+                skyrim_mark_frame_id, mono.count()),
+        });
+        skyrim_capture_event_count.fetch_add(1, std::memory_order_relaxed);
+    }
+
+    while (skyrim_frame_samples.size() > 660) {
+        skyrim_frame_samples.pop_front();
+    }
+    const u64 oldest_frame = skyrim_frame_id > 599 ? skyrim_frame_id - 599 : 0;
+    while (!skyrim_capture_events.empty() &&
+           skyrim_capture_events.front().frame_id < oldest_frame) {
+        const auto& oldest = skyrim_capture_events.front();
+        if (oldest.kind == "payload" && !oldest.payload_id.empty()) {
+            skyrim_payload_ids.erase(oldest.payload_id);
+        }
+        skyrim_capture_events.pop_front();
+        ++skyrim_dropped_events;
+    }
+
+    if (skyrim_mark_active && skyrim_frame_id >= skyrim_mark_frame_id + 60) {
+        FlushSkyrimCaptureWindowLocked();
+    }
+}
+
+void GPULogger::FlushSkyrimCaptureWindowLocked() {
+    if (!skyrim_mark_active || skyrim_capture_events.empty()) {
+        skyrim_mark_active = false;
+        return;
+    }
+
+    std::vector<double> before;
+    std::vector<double> after;
+    for (const auto& sample : skyrim_frame_samples) {
+        if (sample.frame_id < skyrim_mark_frame_id &&
+            sample.frame_id + 600 >= skyrim_mark_frame_id) {
+            before.push_back(sample.interval_ms);
+        } else if (sample.frame_id > skyrim_mark_frame_id &&
+                   sample.frame_id <= skyrim_mark_frame_id + 60) {
+            after.push_back(sample.interval_ms);
+        }
+    }
+    const auto percentile = [](std::vector<double> values, double p) {
+        if (values.empty()) {
+            return 0.0;
+        }
+        std::ranges::sort(values);
+        const size_t index = static_cast<size_t>(
+            std::ceil(p * static_cast<double>(values.size()))) - 1;
+        return values[(std::min)(index, values.size() - 1)];
+    };
+    const u64 post_frames = skyrim_frame_id - skyrim_mark_frame_id;
+    const u64 pre_frames = (std::min)(skyrim_mark_frame_id, 600ULL);
+
+    WriteToLog(fmt::format(
+        "\n=== Skyrim Build A v6 Capture Window ===\n"
+        "Mark frame: {}\n"
+        "Window frames: before={} after={} target_before=600 target_after=60\n"
+        "Events: total={} draw={} cb={} resource={} attachment={} payload={} mark=1\n"
+        "Skipped: cb={} dropped_events={}\n"
+        "Frame intervals (ms; descriptive, not an isolated on/off overhead test): "
+        "pre_count={} pre_median={} pre_p95={} post_count={} post_median={} post_p95={}\n"
+        "========================================\n",
+        skyrim_mark_frame_id, pre_frames, post_frames, skyrim_capture_events.size(),
+        skyrim_draw_events, skyrim_cb_events, skyrim_resource_events,
+        skyrim_attachment_events, skyrim_payload_events, skyrim_skipped_cb_events,
+        skyrim_dropped_events, before.size(), percentile(before, 0.50),
+        percentile(before, 0.95), after.size(), percentile(after, 0.50),
+        percentile(after, 0.95)));
+
+    for (const auto& event : skyrim_capture_events) {
+        WriteToLog(event.line);
+    }
+    WriteToLog(fmt::format(
+        "[SkyrimCaptureSummary] mark_frame={} pre_frames={} post_frames={} "
+        "draw_events={} cb_events={} resource_events={} attachment_events={} "
+        "payload_records={} skipped_cb_events={} dropped_events={}\n",
+        skyrim_mark_frame_id, pre_frames, post_frames, skyrim_draw_events,
+        skyrim_cb_events, skyrim_resource_events, skyrim_attachment_events,
+        skyrim_payload_events, skyrim_skipped_cb_events, skyrim_dropped_events));
+
+    {
+        std::lock_guard file_lock{file_mutex};
+        if (gpu_log_file && gpu_log_file->IsOpen()) {
+            gpu_log_file->Flush();
+        }
+    }
+    skyrim_capture_events.clear();
+    skyrim_payload_ids.clear();
+    skyrim_mark_active = false;
+    skyrim_mark_requested = false;
+    skyrim_mark_frame_id = 0;
+    skyrim_dropped_events = 0;
+    skyrim_draw_events = 0;
+    skyrim_cb_events = 0;
+    skyrim_resource_events = 0;
+    skyrim_attachment_events = 0;
+    skyrim_payload_events = 0;
+    skyrim_skipped_cb_events = 0;
+}
+
+void GPULogger::LogSkyrimCaptureConfig(const std::string& config) {
+    {
+        std::lock_guard lock{skyrim_capture_mutex};
+        if (skyrim_capture_config_logged) {
+            return;
+        }
+        skyrim_capture_config_logged = true;
+    }
+    AppendSkyrimCaptureEvent("config", config);
+}
+
+void GPULogger::SetSkyrimCB1Target(u64 gpu_address, u64 cpu_address,
+                                  u64 binding_generation) {
+    std::lock_guard lock{skyrim_capture_mutex};
+    if (skyrim_cb1_cpu_address != cpu_address ||
+        skyrim_cb1_gpu_address != gpu_address) {
+        skyrim_cb1_upload = {};
+        skyrim_cb1_last_draw_upload_event_id = 0;
+    }
+    skyrim_cb1_gpu_address = gpu_address;
+    skyrim_cb1_cpu_address = cpu_address;
+    skyrim_cb1_binding_generation = binding_generation;
+}
+
+void GPULogger::ObserveSkyrimCB1Upload(u64 cpu_address, std::span<const u8> data,
+                                      uintptr_t host_buffer, u64 host_offset,
+                                      u64 source_buffer_cpu_address) {
+    if (data.empty() || !initialized || current_level == LogLevel::Off) {
+        return;
+    }
+    std::array<u8, 32> snapshot{};
+    bool complete = false;
+    u64 guest_address = 0;
+    u64 binding_generation = 0;
+    uintptr_t resource = host_buffer;
+    u64 resource_offset = host_offset;
+    u64 source_identity = source_buffer_cpu_address;
+    {
+        std::lock_guard lock{skyrim_capture_mutex};
+        if (skyrim_cb1_cpu_address == 0) {
+            return;
+        }
+        const u64 target_start = skyrim_cb1_cpu_address;
+        const u64 target_end = target_start + 32;
+        const u64 source_end = cpu_address + data.size();
+        const u64 overlap_start = (std::max)(target_start, cpu_address);
+        const u64 overlap_end = (std::min)(target_end, source_end);
+        if (overlap_start >= overlap_end) {
+            return;
+        }
+        const size_t source_offset = static_cast<size_t>(overlap_start - cpu_address);
+        const size_t target_offset = static_cast<size_t>(overlap_start - target_start);
+        const size_t amount = static_cast<size_t>(overlap_end - overlap_start);
+        std::memcpy(skyrim_cb1_upload.bytes.data() + target_offset,
+                    data.data() + source_offset, amount);
+        std::fill_n(skyrim_cb1_upload.valid.begin() + target_offset, amount, true);
+        skyrim_cb1_upload.host_buffer = resource;
+        skyrim_cb1_upload.host_offset = resource_offset + source_offset;
+        skyrim_cb1_upload.source_buffer_cpu_address = source_identity;
+        complete = std::all_of(skyrim_cb1_upload.valid.begin(),
+                               skyrim_cb1_upload.valid.end(), [](bool v) { return v; });
+        if (!complete) {
+            return;
+        }
+        snapshot = skyrim_cb1_upload.bytes;
+        guest_address = skyrim_cb1_gpu_address;
+        binding_generation = skyrim_cb1_binding_generation;
+    }
+
+    const std::string bytes_hex = HexEncode(snapshot);
+    const u64 event_id = AppendSkyrimCaptureEvent(
+        "cb1_upload",
+        fmt::format("gpu_va={:#x} binding_generation={} cpu_range={:#x}+32 "
+                    "source_buffer_cpu={:#x} host_buffer={:#x} host_offset={} "
+                    "bytes=32 payload_hash={:#x} data={}",
+                    guest_address, binding_generation, cpu_address, source_identity,
+                    resource, resource_offset, Common::Hash64(snapshot), bytes_hex));
+    if (event_id != 0) {
+        std::lock_guard lock{skyrim_capture_mutex};
+        skyrim_cb1_upload.observed = true;
+        skyrim_cb1_upload.upload_event_id = event_id;
+    }
+}
+
+void GPULogger::LogSkyrimCB1ReadPair(u64 draw_sequence, size_t stage, u64 gpu_address,
+                                    u64 binding_generation, std::span<const u8> first,
+                                    std::span<const u8> second, bool read_attempted) {
+    if (!initialized || current_level == LogLevel::Off) {
+        return;
+    }
+    bool upload_available = false;
+    bool upload_since_previous_draw = false;
+    bool first_matches_upload = false;
+    bool second_matches_upload = false;
+    u64 upload_event_id = 0;
+    uintptr_t host_buffer = 0;
+    u64 host_offset = 0;
+    u64 source_buffer_cpu = 0;
+    std::array<u8, 32> upload_bytes{};
+    {
+        std::lock_guard lock{skyrim_capture_mutex};
+        upload_available = skyrim_cb1_upload.observed;
+        upload_event_id = skyrim_cb1_upload.upload_event_id;
+        upload_since_previous_draw =
+            upload_available && upload_event_id > skyrim_cb1_last_draw_upload_event_id;
+        skyrim_cb1_last_draw_upload_event_id = upload_event_id;
+        if (upload_available) {
+            upload_bytes = skyrim_cb1_upload.bytes;
+            host_buffer = skyrim_cb1_upload.host_buffer;
+            host_offset = skyrim_cb1_upload.host_offset;
+            source_buffer_cpu = skyrim_cb1_upload.source_buffer_cpu_address;
+        }
+    }
+    const bool samples_equal = first.size() == second.size() &&
+        std::equal(first.begin(), first.end(), second.begin(), second.end());
+    if (upload_available && first.size() == upload_bytes.size()) {
+        first_matches_upload = std::equal(first.begin(), first.end(), upload_bytes.begin());
+    }
+    if (upload_available && second.size() == upload_bytes.size()) {
+        second_matches_upload = std::equal(second.begin(), second.end(), upload_bytes.begin());
+    }
+    const char* upload_status = !upload_available
+        ? "upload_not_observed"
+        : (upload_since_previous_draw ? "upload_observed_since_previous_draw"
+                                      : "no_upload_since_previous_draw");
+    AppendSkyrimCaptureEvent(
+        "cb1_integrity",
+        fmt::format("draw_seq={} stage={} gpu_va={:#x} binding_generation={} "
+                    "read_status={} sample_a_bytes={} sample_b_bytes={} samples_equal={} "
+                    "sample_a_hash={:#x} sample_b_hash={:#x} sample_a={} sample_b={} "
+                    "upload_status={} upload_event_id={} upload_resource_cpu={:#x} "
+                    "upload_host_buffer={:#x} upload_host_offset={} "
+                    "sample_a_matches_upload={} sample_b_matches_upload={} upload_bytes={}",
+                    draw_sequence, stage, gpu_address, binding_generation,
+                    read_attempted ? "read_attempted_no_status_return" : "read_skipped",
+                    first.size(), second.size(), samples_equal,
+                    Common::Hash64(first), Common::Hash64(second), HexEncode(first),
+                    HexEncode(second), upload_status, upload_event_id, source_buffer_cpu,
+                    host_buffer, host_offset, first_matches_upload, second_matches_upload,
+                    upload_available ? HexEncode(upload_bytes) : std::string{"unavailable"}));
+}
+
+void GPULogger::LogSkyrim331FAnnotations(u64 draw_sequence, std::span<const u8> cb1,
+                                         std::span<const u8> cb5) {
+    if (!initialized || current_level == LogLevel::Off) {
+        return;
+    }
+    static constexpr std::array<u32, 4> first_stage_values{1176, 1200, 1216, 1240};
+    static constexpr std::array<u32, 4> second_stage_values{1304, 1328, 1344, 1368};
+    std::array<u32, 4> cb1_words{};
+    if (cb1.size() >= sizeof(cb1_words)) {
+        std::memcpy(cb1_words.data(), cb1.data(), sizeof(cb1_words));
+    }
+    u32 matched = 0;
+    for (u32 word : cb1_words) {
+        matched += std::ranges::find(first_stage_values, word) != first_stage_values.end();
+    }
+    u32 loop_bound_bits = 0;
+    float loop_bound = 0.0f;
+    if (cb5.size() >= 488) {
+        std::memcpy(&loop_bound_bits, cb5.data() + 484, sizeof(loop_bound_bits));
+        std::memcpy(&loop_bound, cb5.data() + 484, sizeof(loop_bound));
+    }
+    u32 loop_trip_count = 0;
+    if (std::isfinite(loop_bound) && loop_bound > 0.0f) {
+        loop_trip_count = (std::min)(4U, static_cast<u32>(std::ceil(loop_bound)));
+    }
+    std::string offsets;
+    for (u32 n = 0; n < loop_trip_count; ++n) {
+        if (!offsets.empty()) {
+            offsets += ";";
+        }
+        offsets += fmt::format(
+            "n{}:Ax={:#x},Ay={:#x},Az={:#x},Aw={:#x},Bx={:#x},By={:#x},Bz={:#x},Bw=not_read",
+            n, 0x100 + 16 * n, 0x100 + 16 * n, 0x108 + 16 * n,
+            0x108 + 16 * n, 0x170 + 16 * n, 0x170 + 16 * n, 0x178 + 16 * n);
+    }
+    std::array<u32, 3> candle_raw{};
+    std::array<float, 3> candle_float{};
+    if (cb5.size() >= 92) {
+        std::memcpy(candle_raw.data(), cb5.data() + 80, sizeof(candle_raw));
+        std::memcpy(candle_float.data(), cb5.data() + 80, sizeof(candle_float));
+    }
+    const std::span<const u8> cb5_vectors16_29 =
+        cb5.size() >= 480 ? cb5.subspan(256, 224) : std::span<const u8>{};
+    AppendSkyrimCaptureEvent(
+        "331f_decode",
+        fmt::format("draw_seq={} cb1_words=[{},{},{},{}] first_stage_slot_matches={} "
+                    "second_stage_slot_values=[1176,1200,1216,1240] "
+                    "second_stage_resolution=not_resolved "
+                    "cb5_vectors16_29_bytes={} cb5_vectors16_29={} "
+                    "cb5_vec30_y_raw={:#x} cb5_vec30_y_float={} loop_trip_count={} "
+                    "loop_offsets={} B_w=not_read "
+                    "cb5_80_84_88_raw=[{:#x},{:#x},{:#x}] "
+                    "cb5_80_84_88_float=[{},{},{}] "
+                    "candle_positive_control=not_identified",
+                    draw_sequence, cb1_words[0], cb1_words[1], cb1_words[2],
+                    cb1_words[3], matched, cb5_vectors16_29.size(),
+                    HexEncode(cb5_vectors16_29), loop_bound_bits, loop_bound,
+                    loop_trip_count, offsets, candle_raw[0], candle_raw[1],
+                    candle_raw[2], candle_float[0], candle_float[1], candle_float[2]));
+    (void)second_stage_values;
+}
+
+void GPULogger::LogSkyrimRuntimeShader(u64 guest_shader_hash, const char* stage,
+                                      std::span<const u8> runtime_bytes,
+                                      const char* translator) {
+    AppendSkyrimCaptureEvent(
+        "runtime_shader",
+        fmt::format("guest_shader_hash={:#x} stage={} runtime_bytes={} runtime_sha256={} "
+                    "translator={}",
+                    guest_shader_hash, stage, runtime_bytes.size(),
+                    Sha256Hex(runtime_bytes), translator));
 }
 
 void GPULogger::LogVulkanCall(const std::string& call_name, const std::string& params,
