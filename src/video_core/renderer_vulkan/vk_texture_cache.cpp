@@ -3090,6 +3090,7 @@ void Framebuffer::CreateFramebuffer(TextureCacheRuntime& runtime,
                     .depth = 1,
                 };
                 resolve_image_aspects[resolve_index] = shadow->aspect_mask;
+                resolve_image_layers[resolve_index] = shadow->layers;
             }
         }
     }
@@ -3115,6 +3116,7 @@ void Framebuffer::CreateFramebuffer(TextureCacheRuntime& runtime,
                 .depth = 1,
             };
             resolve_image_aspects[resolve_index] = shadow->aspect_mask;
+                resolve_image_layers[resolve_index] = shadow->layers;
         }
     }
 
