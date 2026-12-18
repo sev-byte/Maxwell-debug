@@ -374,19 +374,22 @@ void GPULogger::LogSkyrimFrameBoundary() {
         skyrim_capture_event_count.fetch_add(1, std::memory_order_relaxed);
     }
 
-    while (skyrim_frame_samples.size() > 660) {
+    while (skyrim_frame_samples.size() > 661) {
         skyrim_frame_samples.pop_front();
     }
-    const u64 oldest_frame = skyrim_frame_id > 599 ? skyrim_frame_id - 599 : 0;
-    while (!skyrim_capture_events.empty() &&
-           skyrim_capture_events.front().frame_id < oldest_frame) {
-        const auto& oldest = skyrim_capture_events.front();
-        if (oldest.kind == "payload" && !oldest.payload_id.empty()) {
-            skyrim_payload_ids.erase(oldest.payload_id);
+    // Before the mark, retain frames [current-599,current]. Once the mark is
+    // latched, freeze this pre-roll and do not evict it during the 60 post frames.
+    if (!skyrim_mark_active) {
+        const u64 oldest_frame = skyrim_frame_id > 600 ? skyrim_frame_id - 600 : 0;
+        while (!skyrim_capture_events.empty() &&
+               skyrim_capture_events.front().frame_id < oldest_frame) {
+            const auto& oldest = skyrim_capture_events.front();
+            if (oldest.kind == "payload" && !oldest.payload_id.empty()) {
+                skyrim_payload_ids.erase(oldest.payload_id);
+            }
+            // Normal pre-roll retention pruning is not capture loss.
+            skyrim_capture_events.pop_front();
         }
-        // Events older than the rolling 600-frame pre-mark window are expected
-        // retention pruning, not capture loss. Do not count them as dropped.
-        skyrim_capture_events.pop_front();
     }
 
     if (skyrim_mark_active && skyrim_frame_id >= skyrim_mark_frame_id + 60) {
@@ -421,7 +424,7 @@ void GPULogger::FlushSkyrimCaptureWindowLocked() {
         return values[(std::min)(index, values.size() - 1)];
     };
     const u64 post_frames = skyrim_frame_id - skyrim_mark_frame_id;
-    const u64 pre_frames = (std::min)(skyrim_mark_frame_id, 600ULL);
+    const u64 pre_frames = before.size();
 
     WriteToLog(fmt::format(
         "\n=== Skyrim Build A v6 Capture Window ===\n"
@@ -513,7 +516,8 @@ void GPULogger::SetSkyrimCB1Target(u64 gpu_address, u64 cpu_address,
                                   u64 binding_generation) {
     std::lock_guard lock{skyrim_capture_mutex};
     if (skyrim_cb1_cpu_address != cpu_address ||
-        skyrim_cb1_gpu_address != gpu_address) {
+        skyrim_cb1_gpu_address != gpu_address ||
+        skyrim_cb1_binding_generation != binding_generation) {
         skyrim_cb1_upload = {};
         skyrim_cb1_last_draw_upload_event_id = 0;
     }
@@ -603,10 +607,12 @@ void GPULogger::LogSkyrimCB1ReadPair(u64 draw_sequence, size_t stage, u64 gpu_ad
     u64 host_offset = 0;
     u64 source_resource_id = 0;
     u64 upload_binding_generation = 0;
+    bool upload_state_observed = false;
     std::array<u8, 32> upload_bytes{};
     {
         std::lock_guard lock{skyrim_capture_mutex};
-        upload_available = skyrim_cb1_upload.observed;
+        upload_state_observed = skyrim_cb1_upload.observed;
+        upload_available = upload_state_observed;
         upload_event_id = skyrim_cb1_upload.upload_event_id;
         upload_binding_generation = skyrim_cb1_upload.binding_generation;
         if (upload_available && upload_binding_generation != binding_generation) {
@@ -630,7 +636,7 @@ void GPULogger::LogSkyrimCB1ReadPair(u64 draw_sequence, size_t stage, u64 gpu_ad
     if (upload_available && second.size() == upload_bytes.size()) {
         second_matches_upload = std::equal(second.begin(), second.end(), upload_bytes.begin());
     }
-    const char* upload_status = !skyrim_cb1_upload.observed
+    const char* upload_status = !upload_state_observed
         ? "upload_not_observed"
         : (upload_binding_generation != binding_generation
                ? "upload_from_different_binding_generation"
