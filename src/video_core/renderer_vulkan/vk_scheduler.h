@@ -124,6 +124,14 @@ public:
         return master_semaphore->CurrentTick();
     }
 
+    [[nodiscard]] VkRenderPass CurrentRenderPass() const noexcept {
+        return state.renderpass;
+    }
+
+    [[nodiscard]] VkFramebuffer CurrentFramebuffer() const noexcept {
+        return state.framebuffer;
+    }
+
     /// Returns true when a tick has been triggered by the GPU.
     [[nodiscard]] bool IsFree(u64 tick) const noexcept {
         return master_semaphore->IsFree(tick);
