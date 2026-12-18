@@ -165,9 +165,25 @@ public:
                                           [[maybe_unused]] u32 binding_index,
                                           u32 size) {
         const StagingBufferRef ref = staging_pool.Request(size, MemoryUsage::Upload);
+        last_mapped_uniform_buffer = ref.buffer;
+        last_mapped_uniform_device_address = ref.device_address;
+        last_mapped_uniform_offset = ref.offset;
         guest_descriptor_queue.AddBuffer(ref.buffer, ref.device_address,
                                          static_cast<u32>(ref.offset), size);
         return ref.mapped_span;
+    }
+
+    void ObserveSkyrimCB1UniformUpload(DAddr cpu_address, std::span<const u8> bytes) {
+        GPU::Logging::GPULogger::GetInstance().ObserveSkyrimCB1Upload(
+            cpu_address, bytes, reinterpret_cast<uintptr_t>(last_mapped_uniform_buffer),
+            last_mapped_uniform_offset, last_mapped_uniform_device_address);
+    }
+
+    void ObserveSkyrimCB1Upload(DAddr cpu_address, std::span<const u8> bytes,
+                                uintptr_t host_buffer, u64 host_offset,
+                                u64 source_buffer_cpu_address) {
+        GPU::Logging::GPULogger::GetInstance().ObserveSkyrimCB1Upload(
+            cpu_address, bytes, host_buffer, host_offset, source_buffer_cpu_address);
     }
 
     [[nodiscard]] VkDeviceSize SparseAlignmentFor(bool sparse_compatible) const noexcept {
@@ -281,6 +297,10 @@ private:
     MultiRangeBufferCache multi_range_buffers;
     boost::container::small_vector<MultiRangeSource, 16> multi_range_sources;
     VkDeviceSize multi_range_total{};
+    VkBuffer last_mapped_uniform_buffer{};
+    VkDeviceAddress last_mapped_uniform_device_address{};
+    VkDeviceSize last_mapped_uniform_offset{};
+
 
     bool limit_dynamic_storage_buffers = false;
     u32 max_dynamic_storage_buffers = (std::numeric_limits<u32>::max)();
