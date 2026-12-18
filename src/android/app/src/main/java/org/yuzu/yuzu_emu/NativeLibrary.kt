@@ -141,6 +141,8 @@ object NativeLibrary {
     }
 
     external fun setAppDirectory(directory: String)
+    external fun markSkyrimCapture(): Boolean
+
 
     /**
      * Installs a nsp or xci file to nand
