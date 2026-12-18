@@ -15,7 +15,7 @@
 #include <unordered_set>
 
 #include <fmt/format.h>
-#include <openssl/sha.h>
+#include <openssl/evp.h>
 
 #include "common/fs/file.h"
 #include "common/fs/fs.h"
@@ -50,10 +50,13 @@ u64 FnvHash(std::span<const u8> bytes) {
 }
 
 std::string Sha256Hex(std::span<const u8> bytes) {
-    std::array<unsigned char, SHA256_DIGEST_LENGTH> digest{};
-    SHA256(bytes.data(), bytes.size(), digest.data());
-    return HexEncode(std::span<const u8>(reinterpret_cast<const u8*>(digest.data()),
-                                         digest.size()));
+    std::array<u8, EVP_MAX_MD_SIZE> digest{};
+    unsigned int digest_size = 0;
+    if (EVP_Digest(bytes.data(), bytes.size(), digest.data(), &digest_size,
+                   EVP_sha256(), nullptr) != 1) {
+        return "sha256_error";
+    }
+    return HexEncode(std::span<const u8>(digest.data(), digest_size));
 }
 } // namespace
 
@@ -344,9 +347,10 @@ void GPULogger::LogSkyrimFrameBoundary() {
         .event_id = frame_event_id,
         .kind = "frame",
         .line = fmt::format(
-            "[{}] [SkyrimCapture] event_id={} frame_id={} wall_ms={} type=frame_boundary "
-            "frame_interval_ms={}\n",
-            FormatTimestamp(mono), frame_event_id, skyrim_frame_id, wall, interval_ms),
+            "[{}] [SkyrimCapture] event_id={} frame_id={} config_id={} wall_ms={} "
+            "type=frame_boundary frame_interval_ms={}\n",
+            FormatTimestamp(mono), frame_event_id, skyrim_frame_id,
+            skyrim_config_event_id, wall, interval_ms),
     });
     skyrim_capture_event_count.fetch_add(1, std::memory_order_relaxed);
 
@@ -380,8 +384,9 @@ void GPULogger::LogSkyrimFrameBoundary() {
         if (oldest.kind == "payload" && !oldest.payload_id.empty()) {
             skyrim_payload_ids.erase(oldest.payload_id);
         }
+        // Events older than the rolling 600-frame pre-mark window are expected
+        // retention pruning, not capture loss. Do not count them as dropped.
         skyrim_capture_events.pop_front();
-        ++skyrim_dropped_events;
     }
 
     if (skyrim_mark_active && skyrim_frame_id >= skyrim_mark_frame_id + 60) {
@@ -579,6 +584,7 @@ void GPULogger::ObserveSkyrimCB1Upload(u64 cpu_address, std::span<const u8> data
         std::lock_guard lock{skyrim_capture_mutex};
         skyrim_cb1_upload.observed = true;
         skyrim_cb1_upload.upload_event_id = event_id;
+        skyrim_cb1_upload.binding_generation = binding_generation;
     }
 }
 
@@ -595,12 +601,17 @@ void GPULogger::LogSkyrimCB1ReadPair(u64 draw_sequence, size_t stage, u64 gpu_ad
     u64 upload_event_id = 0;
     uintptr_t host_buffer = 0;
     u64 host_offset = 0;
-    u64 source_buffer_cpu = 0;
+    u64 source_resource_id = 0;
+    u64 upload_binding_generation = 0;
     std::array<u8, 32> upload_bytes{};
     {
         std::lock_guard lock{skyrim_capture_mutex};
         upload_available = skyrim_cb1_upload.observed;
         upload_event_id = skyrim_cb1_upload.upload_event_id;
+        upload_binding_generation = skyrim_cb1_upload.binding_generation;
+        if (upload_available && upload_binding_generation != binding_generation) {
+            upload_available = false;
+        }
         upload_since_previous_draw =
             upload_available && upload_event_id > skyrim_cb1_last_draw_upload_event_id;
         skyrim_cb1_last_draw_upload_event_id = upload_event_id;
@@ -608,7 +619,7 @@ void GPULogger::LogSkyrimCB1ReadPair(u64 draw_sequence, size_t stage, u64 gpu_ad
             upload_bytes = skyrim_cb1_upload.bytes;
             host_buffer = skyrim_cb1_upload.host_buffer;
             host_offset = skyrim_cb1_upload.host_offset;
-            source_buffer_cpu = skyrim_cb1_upload.source_buffer_cpu_address;
+            source_resource_id = skyrim_cb1_upload.source_buffer_cpu_address;
         }
     }
     const bool samples_equal = first.size() == second.size() &&
@@ -619,24 +630,27 @@ void GPULogger::LogSkyrimCB1ReadPair(u64 draw_sequence, size_t stage, u64 gpu_ad
     if (upload_available && second.size() == upload_bytes.size()) {
         second_matches_upload = std::equal(second.begin(), second.end(), upload_bytes.begin());
     }
-    const char* upload_status = !upload_available
+    const char* upload_status = !skyrim_cb1_upload.observed
         ? "upload_not_observed"
-        : (upload_since_previous_draw ? "upload_observed_since_previous_draw"
-                                      : "no_upload_since_previous_draw");
+        : (upload_binding_generation != binding_generation
+               ? "upload_from_different_binding_generation"
+               : (upload_since_previous_draw ? "upload_observed_since_previous_draw"
+                                             : "no_upload_since_previous_draw"));
     AppendSkyrimCaptureEvent(
         "cb1_integrity",
         fmt::format("draw_seq={} stage={} gpu_va={:#x} binding_generation={} "
                     "read_status={} sample_a_bytes={} sample_b_bytes={} samples_equal={} "
                     "sample_a_hash={:#x} sample_b_hash={:#x} sample_a={} sample_b={} "
-                    "upload_status={} upload_event_id={} upload_resource_cpu={:#x} "
-                    "upload_host_buffer={:#x} upload_host_offset={} "
+                    "upload_status={} upload_event_id={} upload_binding_generation={} "
+                    "upload_source_resource_id={:#x} upload_host_buffer={:#x} upload_host_offset={} "
                     "sample_a_matches_upload={} sample_b_matches_upload={} upload_bytes={}",
                     draw_sequence, stage, gpu_address, binding_generation,
                     read_attempted ? "read_attempted_no_status_return" : "read_skipped",
                     first.size(), second.size(), samples_equal,
                     FnvHash(first), FnvHash(second), HexEncode(first),
-                    HexEncode(second), upload_status, upload_event_id, source_buffer_cpu,
-                    host_buffer, host_offset, first_matches_upload, second_matches_upload,
+                    HexEncode(second), upload_status, upload_event_id, upload_binding_generation,
+                    source_resource_id, host_buffer, host_offset, first_matches_upload,
+                    second_matches_upload,
                     upload_available ? HexEncode(upload_bytes) : std::string{"unavailable"}));
 }
 
