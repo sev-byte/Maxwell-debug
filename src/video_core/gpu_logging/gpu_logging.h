@@ -118,7 +118,7 @@ public:
                                    u32 view_type, u32 descriptor_format, u32 width, u32 height, u32 depth,
                                    s32 base_mip, s32 mip_count, s32 base_layer, s32 layer_count,
                                    u32 view_flags, u64 invalidation_tick, u64 modification_tick,
-                                   bool is_read, bool is_written);
+                                   bool is_read, bool is_written, bool is_rescaled);
     void FlushSkyrimCaptureIfNeeded();
 
     // Capture control is requested from Android UI but all frame anchors are
