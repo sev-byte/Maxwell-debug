@@ -95,6 +95,7 @@ extern "C" {
 #include "jni/native.h"
 #include "video_core/frame_gen/lossless_dll.h"
 #include "video_core/renderer_base.h"
+#include "video_core/gpu_logging/gpu_logging.h"
 #include "video_core/renderer_vulkan/renderer_vulkan.h"
 #include "video_core/capture.h"
 #include "video_core/textures/decoders.h"
@@ -761,6 +762,13 @@ void Java_org_yuzu_yuzu_1emu_NativeLibrary_surfaceDestroyed(JNIEnv* env, jobject
         ANativeWindow_release(native_window);
     }
     EmulationSession::GetInstance().SetNativeWindow(nullptr);
+}
+
+jboolean Java_org_yuzu_yuzu_1emu_NativeLibrary_markSkyrimCapture(
+    [[maybe_unused]] JNIEnv* env, [[maybe_unused]] jobject instance) {
+    return GPU::Logging::GPULogger::GetInstance().RequestSkyrimCaptureMark()
+               ? JNI_TRUE
+               : JNI_FALSE;
 }
 
 void Java_org_yuzu_yuzu_1emu_NativeLibrary_setAppDirectory(JNIEnv* env, jobject instance,
