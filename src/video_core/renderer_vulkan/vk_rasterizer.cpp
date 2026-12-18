@@ -10,6 +10,8 @@
 #include <memory>
 #include <mutex>
 #include <unordered_map>
+#include <type_traits>
+#include <cstdint>
 
 #include <fmt/format.h>
 
@@ -19,6 +21,7 @@
 #include "common/logging.h"
 #include "common/scope_exit.h"
 #include "common/settings.h"
+#include "common/scm_rev.h"
 #include "video_core/buffer_cache/buffer_cache.h"
 #include "video_core/gpu_logging/gpu_logging.h"
 #include "video_core/control/channel_state.h"
@@ -373,20 +376,27 @@ void RasterizerVulkan::Draw(bool is_indexed, u32 instance_count) {
         const auto log_draw = [this, current_pipeline, &draw_state, shader_hashes,
                                capture_skyrim_draw](const DrawParams& params) {
             if (capture_skyrim_draw) {
-                GPU::Logging::GPULogger::GetInstance().LogSkyrimCaptureConfig(
-                    fmt::format("gpu_model='{}' driver='{}' driver_id={} driver_version={} "
-                                "vulkan_api={} gpu_accuracy={} gpu_fence_behavior={} "
-                                "optimized_vertex_buffers={} rescaling={} resolution_scale={} "
-                                "device_api_level=not_captured async_gpu_setting=not_captured "
-                                "capture_scope=331f_and_d51_fragment_hashes",
-                                device.GetModelName(), device.GetDriverName(),
-                                static_cast<u32>(device.GetDriverID()), device.GetDriverVersion(),
-                                device.ApiVersion(),
-                                static_cast<u32>(Settings::values.gpu_accuracy.GetValue()),
-                                static_cast<u32>(Settings::values.gpu_fence_behavior.GetValue()),
-                                Settings::values.use_optimized_vertex_buffers.GetValue(),
-                                texture_cache.IsRescaling(),
-                                Settings::values.resolution_info.up_factor));
+                const u64 config_id =
+                    GPU::Logging::GPULogger::GetInstance().LogSkyrimCaptureConfig(
+                        fmt::format("build_id='{}' git_commit='{}' gpu_model='{}' "
+                                    "driver='{}' driver_id={} driver_version={} vulkan_api={} "
+                                    "gpu_accuracy_configured={} gpu_accuracy_effective={} "
+                                    "gpu_fence_behavior={} asynchronous_gpu_emulation={} "
+                                    "optimized_vertex_buffers={} rescaling={} "
+                                    "resolution_scale_configured={} device_api_level=not_captured "
+                                    "capture_scope=331f_and_d51_fragment_hashes",
+                                    Common::g_build_id, Common::g_scm_rev, device.GetModelName(),
+                                    device.GetDriverName(), static_cast<u32>(device.GetDriverID()),
+                                    device.GetDriverVersion(), device.ApiVersion(),
+                                    static_cast<u32>(Settings::values.gpu_accuracy.GetValue()),
+                                    static_cast<u32>(Settings::values.current_gpu_accuracy),
+                                    static_cast<u32>(Settings::values.gpu_fence_behavior.GetValue()),
+                                    Settings::values.use_asynchronous_gpu_emulation.GetValue(),
+                                    Settings::values.use_optimized_vertex_buffers.GetValue(),
+                                    texture_cache.IsRescaling(),
+                                    Settings::values.resolution_info.up_factor));
+                const u64 gpu_frame_id =
+                    GPU::Logging::GPULogger::GetInstance().CurrentSkyrimFrameId();
                 const u64 draw_sequence = current_pipeline->SkyrimDrawSequence();
                 CaptureSkyrimConstantBuffers(draw_sequence, shader_hashes[5]);
 
@@ -401,14 +411,15 @@ void RasterizerVulkan::Draw(bool is_indexed, u32 instance_count) {
                 }
 
                 std::string draw_resources = fmt::format(
-                    "draw_seq={} scheduler_tick={} frame_id=from_gpu_thread_anchor segment=unmarked "
+                    "draw_seq={} scheduler_tick={} gpu_frame_id={} config_id={} "
                     "topology={} draw_marker={} vk_render_pass={:#x} vk_framebuffer={:#x} "
                     "pipeline_key_hash={:#x} pipeline_key_size={} "
                     "pipeline_key_hex={} vk_pipeline={:#x} vk_pipeline_layout={:#x} "
                     "vk_descriptor_set_layout={:#x} uses_descriptor_buffer={} "
                     "uses_push_descriptor={} descriptor_buffer_generation={} "
                     "descriptor_buffer_offset={} descriptor_buffer_chunk={}",
-                    draw_sequence, scheduler.CurrentTick(), static_cast<u32>(draw_state.topology),
+                    draw_sequence, scheduler.CurrentTick(), gpu_frame_id, config_id,
+                    static_cast<u32>(draw_state.topology),
                     params.is_indexed ? "vkCmdDrawIndexed" : "vkCmdDraw",
                     HandleValueForLog(scheduler.CurrentRenderPass()),
                     HandleValueForLog(scheduler.CurrentFramebuffer()),
@@ -440,11 +451,24 @@ void RasterizerVulkan::Draw(bool is_indexed, u32 instance_count) {
                         "d51_depth_compare_op={} d51_depth_bias_enable={} "
                         "d51_depth_bias_constant={} d51_depth_bias_slope={} "
                         "d51_depth_bias_clamp={} d51_stencil_test_enable={} "
-                        "d51_rasterizer_discard={} d51_dynamic_viewport_scissor=1",
+                        "d51_rasterizer_discard={} d51_dynamic_viewport_scissor=1 "
+                        "d51_depth_bounds_enable={} d51_depth_bounds_min={} d51_depth_bounds_max={} "
+                        "d51_cull_enabled={} d51_cull_face={} d51_front_face={} d51_front_face_flip_y={} "
+                        "d51_stencil_front_fail={} d51_stencil_front_zfail={} d51_stencil_front_zpass={} "
+                        "d51_stencil_front_func={} d51_stencil_front_ref={} "
+                        "d51_stencil_front_func_mask={} d51_stencil_front_write_mask={}",
                         regs.depth_test_enable, regs.depth_write_enabled,
                         static_cast<u32>(regs.depth_test_func), depth_bias_enabled,
                         regs.depth_bias / 2.0f, regs.slope_scale_depth_bias,
-                        regs.depth_bias_clamp, regs.stencil_enable, regs.rasterize_enable == 0);
+                        regs.depth_bias_clamp, regs.stencil_enable, regs.rasterize_enable == 0,
+                        regs.depth_bounds_enable, regs.depth_bounds[0], regs.depth_bounds[1],
+                        regs.gl_cull_test_enabled, static_cast<u32>(regs.gl_cull_face),
+                        static_cast<u32>(regs.gl_front_face), regs.window_origin.flip_y,
+                        static_cast<u32>(regs.stencil_front_op.fail),
+                        static_cast<u32>(regs.stencil_front_op.zfail),
+                        static_cast<u32>(regs.stencil_front_op.zpass),
+                        static_cast<u32>(regs.stencil_front_op.func), regs.stencil_front_ref,
+                        regs.stencil_front_func_mask, regs.stencil_front_mask);
                     const u32 viewport_count =
                         std::min<u32>(device.GetMaxViewports(), Maxwell::NumViewports);
                     const bool rescaling = texture_cache.IsRescaling();
