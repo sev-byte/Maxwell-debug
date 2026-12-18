@@ -1098,6 +1098,12 @@ const TextureCacheRuntime::ResolveShadow* TextureCacheRuntime::GetValidResolveSh
     return &it->second;
 }
 
+const TextureCacheRuntime::ResolveShadow* TextureCacheRuntime::GetResolveShadowInfo(
+    VkImage msaa_image) const {
+    const auto it = resolve_shadows.find(msaa_image);
+    return it == resolve_shadows.end() || !it->second.image ? nullptr : &it->second;
+}
+
 void TextureCacheRuntime::MarkResolveShadowUpToDate(VkImage msaa_image) {
     const auto it = resolve_shadows.find(msaa_image);
     if (it != resolve_shadows.end()) {
@@ -3079,7 +3085,7 @@ void Framebuffer::CreateFramebuffer(TextureCacheRuntime& runtime,
                 msaa_image, vk_format, render_area, layers, VK_IMAGE_ASPECT_COLOR_BIT);
             attachments.push_back(resolve_view);
             resolve_shadow_images[num_resolve_shadows++] = msaa_image;
-            if (const auto* shadow = runtime.GetValidResolveShadow(msaa_image)) {
+            if (const auto* shadow = runtime.GetResolveShadowInfo(msaa_image)) {
                 const u32 resolve_index = num_resolve_attachments++;
                 resolve_image_handles[resolve_index] = *shadow->image;
                 resolve_image_view_handles[resolve_index] = *shadow->view;
@@ -3105,7 +3111,7 @@ void Framebuffer::CreateFramebuffer(TextureCacheRuntime& runtime,
             depth_image, vk_format, render_area, layers, depth_aspect_mask);
         attachments.push_back(resolve_view);
         resolve_shadow_images[num_resolve_shadows++] = depth_image;
-        if (const auto* shadow = runtime.GetValidResolveShadow(depth_image)) {
+        if (const auto* shadow = runtime.GetResolveShadowInfo(depth_image)) {
             const u32 resolve_index = num_resolve_attachments++;
             resolve_image_handles[resolve_index] = *shadow->image;
             resolve_image_view_handles[resolve_index] = *shadow->view;
