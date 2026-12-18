@@ -4,7 +4,13 @@
 #include "video_core/gpu_logging/gpu_logging.h"
 
 #include <fmt/format.h>
+#include <algorithm>
+#include <cmath>
 #include <mutex>
+#include <ranges>
+#include <string_view>
+#include <cstring>
+#include <openssl/sha.h>
 #include <cmath>
 #include <cstring>
 #include <openssl/sha.h>
@@ -30,6 +36,17 @@ std::string HexEncode(std::span<const u8> bytes) {
         result.push_back(hex[byte & 0x0f]);
     }
     return result;
+}
+
+u64 FnvHash(std::span<const u8> bytes) {
+    u64 hash = 14695981039346656037ULL;
+    for (const u8 byte : bytes) {
+        hash ^= byte;
+        hash *= 1099511628211ULL;
+    }
+    hash ^= static_cast<u64>(bytes.size());
+    hash *= 1099511628211ULL;
+    return hash;
 }
 
 std::string Sha256Hex(std::span<const u8> bytes) {
@@ -155,6 +172,14 @@ void GPULogger::Initialize(LogLevel level, DriverType driver) {
 void GPULogger::Shutdown() {
     if (!initialized) {
         return;
+    }
+    {
+        std::lock_guard capture_lock{skyrim_capture_mutex};
+        if (skyrim_mark_active) {
+            FlushSkyrimCaptureWindowLocked();
+        }
+        skyrim_capture_events.clear();
+        skyrim_payload_ids.clear();
     }
 
     // Write statistics
@@ -347,7 +372,7 @@ void GPULogger::FlushSkyrimCaptureWindowLocked() {
         if (values.empty()) {
             return 0.0;
         }
-        std::ranges::sort(values);
+        std::sort(values.begin(), values.end());
         const size_t index = static_cast<size_t>(
             std::ceil(p * static_cast<double>(values.size()))) - 1;
         return values[(std::min)(index, values.size() - 1)];
@@ -455,6 +480,9 @@ void GPULogger::ObserveSkyrimCB1Upload(u64 cpu_address, std::span<const u8> data
         const size_t source_offset = static_cast<size_t>(overlap_start - cpu_address);
         const size_t target_offset = static_cast<size_t>(overlap_start - target_start);
         const size_t amount = static_cast<size_t>(overlap_end - overlap_start);
+        if (overlap_start == target_start && overlap_end == target_end) {
+            skyrim_cb1_upload.valid.fill(false);
+        }
         std::memcpy(skyrim_cb1_upload.bytes.data() + target_offset,
                     data.data() + source_offset, amount);
         std::fill_n(skyrim_cb1_upload.valid.begin() + target_offset, amount, true);
@@ -478,7 +506,7 @@ void GPULogger::ObserveSkyrimCB1Upload(u64 cpu_address, std::span<const u8> data
                     "source_buffer_cpu={:#x} host_buffer={:#x} host_offset={} "
                     "bytes=32 payload_hash={:#x} data={}",
                     guest_address, binding_generation, cpu_address, source_identity,
-                    resource, resource_offset, Common::Hash64(snapshot), bytes_hex));
+                    resource, resource_offset, FnvHash(snapshot), bytes_hex));
     if (event_id != 0) {
         std::lock_guard lock{skyrim_capture_mutex};
         skyrim_cb1_upload.observed = true;
@@ -538,7 +566,7 @@ void GPULogger::LogSkyrimCB1ReadPair(u64 draw_sequence, size_t stage, u64 gpu_ad
                     draw_sequence, stage, gpu_address, binding_generation,
                     read_attempted ? "read_attempted_no_status_return" : "read_skipped",
                     first.size(), second.size(), samples_equal,
-                    Common::Hash64(first), Common::Hash64(second), HexEncode(first),
+                    FnvHash(first), FnvHash(second), HexEncode(first),
                     HexEncode(second), upload_status, upload_event_id, source_buffer_cpu,
                     host_buffer, host_offset, first_matches_upload, second_matches_upload,
                     upload_available ? HexEncode(upload_bytes) : std::string{"unavailable"}));
@@ -550,14 +578,13 @@ void GPULogger::LogSkyrim331FAnnotations(u64 draw_sequence, std::span<const u8> 
         return;
     }
     static constexpr std::array<u32, 4> first_stage_values{1176, 1200, 1216, 1240};
-    static constexpr std::array<u32, 4> second_stage_values{1304, 1328, 1344, 1368};
     std::array<u32, 4> cb1_words{};
     if (cb1.size() >= sizeof(cb1_words)) {
         std::memcpy(cb1_words.data(), cb1.data(), sizeof(cb1_words));
     }
     u32 matched = 0;
     for (u32 word : cb1_words) {
-        matched += std::ranges::find(first_stage_values, word) != first_stage_values.end();
+        matched += std::find(first_stage_values.begin(), first_stage_values.end(), word) != first_stage_values.end();
     }
     u32 loop_bound_bits = 0;
     float loop_bound = 0.0f;
@@ -603,7 +630,6 @@ void GPULogger::LogSkyrim331FAnnotations(u64 draw_sequence, std::span<const u8> 
                     HexEncode(cb5_vectors16_29), loop_bound_bits, loop_bound,
                     loop_trip_count, offsets, candle_raw[0], candle_raw[1],
                     candle_raw[2], candle_float[0], candle_float[1], candle_float[2]));
-    (void)second_stage_values;
 }
 
 void GPULogger::LogSkyrimRuntimeShader(u64 guest_shader_hash, const char* stage,
@@ -817,49 +843,24 @@ void GPULogger::LogSkyrimConstantBufferSnapshot(
         return;
     }
 
-    u64 content_hash = 14695981039346656037ULL;
-    if (read_ok) {
-        for (const u8 byte : data) {
-            content_hash ^= byte;
-            content_hash *= 1099511628211ULL;
-        }
-        content_hash ^= static_cast<u64>(data.size());
-        content_hash *= 1099511628211ULL;
-    }
-
+    const u64 content_hash = read_ok ? FnvHash(data) : 0;
     const std::string payload_id =
         fmt::format("bytes={}:content_hash={:#x}", read_ok ? data.size() : 0, content_hash);
-    const auto mono = std::chrono::duration_cast<std::chrono::microseconds>(
-        std::chrono::steady_clock::now().time_since_epoch());
-    const auto wall = std::chrono::duration_cast<std::chrono::milliseconds>(
-        std::chrono::system_clock::now().time_since_epoch()).count();
-
-    WriteToLog(fmt::format(
-        "[{}] [SkyrimCBDraw] wall_ms={} draw_seq={} stage={} slot={} gpu_va={:#x} "
-        "bound_size={} capture_size={} binding_generation={} read={} payload_bytes={} "
-        "payload_hash={:#x} payload_id={}\n",
-        FormatTimestamp(mono), wall, draw_sequence, stage, index, gpu_address, bound_size,
-        capture_size, binding_generation, read_ok ? "attempted" : "skipped",
-        read_ok ? data.size() : 0, content_hash, payload_id));
-
-    bool write_payload = false;
+    AppendSkyrimCaptureEvent(
+        "cb",
+        fmt::format("draw_seq={} stage={} slot={} gpu_va={:#x} bound_size={} "
+                    "capture_size={} binding_generation={} read={} payload_bytes={} "
+                    "payload_hash={:#x} payload_id={}",
+                    draw_sequence, stage, index, gpu_address, bound_size, capture_size,
+                    binding_generation,
+                    read_ok ? "read_attempted_no_status_return" : "read_skipped",
+                    read_ok ? data.size() : 0, content_hash, payload_id));
     if (read_ok) {
-        static std::mutex payload_mutex;
-        static std::unordered_set<std::string> emitted_payloads;
-        std::scoped_lock lock{payload_mutex};
-        write_payload = emitted_payloads.insert(payload_id).second;
-    }
-    if (write_payload) {
-        std::string payload_entry = fmt::format(
-            "[{}] [SkyrimCBPayload] payload_id={} bytes=",
-            FormatTimestamp(mono), payload_id);
-        constexpr char hex[] = "0123456789abcdef";
-        for (const u8 byte : data) {
-            payload_entry.push_back(hex[byte >> 4]);
-            payload_entry.push_back(hex[byte & 0x0f]);
-        }
-        payload_entry.push_back('\n');
-        WriteToLog(payload_entry);
+        AppendSkyrimCaptureEvent(
+            "payload",
+            fmt::format("payload_id={} bytes={} data={}", payload_id, data.size(),
+                        HexEncode(data)),
+            payload_id);
     }
     FlushSkyrimCaptureIfNeeded();
 }
@@ -927,12 +928,7 @@ void GPULogger::LogSkyrimRenderPass(const std::string& attachment_info) {
     if (!GPU::Logging::IsActive()) {
         return;
     }
-    const auto mono = std::chrono::duration_cast<std::chrono::microseconds>(
-        std::chrono::steady_clock::now().time_since_epoch());
-    const auto wall = std::chrono::duration_cast<std::chrono::milliseconds>(
-        std::chrono::system_clock::now().time_since_epoch()).count();
-    WriteToLog(fmt::format("[{}] [SkyrimAttachment] wall_ms={} {}\\n",
-                           FormatTimestamp(mono), wall, attachment_info));
+    AppendSkyrimCaptureEvent("attachment", attachment_info);
     FlushSkyrimCaptureIfNeeded();
 }
 
@@ -946,21 +942,18 @@ void GPULogger::LogSkyrimGraphicsResource(
     if (!GPU::Logging::IsActive()) {
         return;
     }
-    const auto mono = std::chrono::duration_cast<std::chrono::microseconds>(
-        std::chrono::steady_clock::now().time_since_epoch());
-    const auto wall = std::chrono::duration_cast<std::chrono::milliseconds>(
-        std::chrono::system_clock::now().time_since_epoch()).count();
-    WriteToLog(fmt::format(
-        "[{}] [SkyrimGraphicsResource] wall_ms={} tick={} draw_seq={} stage={} kind={} binding={} element={} "
-        "cbuf={} offset={} guest_handle={:#x} gpu_va={:#x} vk_image={:#x} vk_view={:#x} "
-        "buffer_size={} pixel_format={} view_type={} descriptor_format={} extent={}x{}x{} "
-        "mips={}+{} layers={}+{} flags={:#x} invalidation_tick={} modification_tick={} "
-        "read={} written={}\n",
-        FormatTimestamp(mono), wall, scheduler_tick, draw_sequence, stage, kind, binding, element,
-        cbuf_index, cbuf_offset, guest_handle, gpu_addr, vk_image, vk_image_view,
-        buffer_size, pixel_format, view_type, descriptor_format, width, height, depth, base_mip, mip_count,
-        base_layer, layer_count, view_flags, invalidation_tick, modification_tick,
-        is_read, is_written));
+    AppendSkyrimCaptureEvent(
+        "resource",
+        fmt::format("tick={} draw_seq={} stage={} kind={} binding={} element={} "
+                    "cbuf={} offset={} guest_handle={:#x} gpu_va={:#x} vk_image={:#x} "
+                    "vk_view={:#x} buffer_size={} pixel_format={} view_type={} "
+                    "descriptor_format={} extent={}x{}x{} mips={}+{} layers={}+{} "
+                    "flags={:#x} invalidation_tick={} modification_tick={} read={} written={}",
+                    scheduler_tick, draw_sequence, stage, kind, binding, element,
+                    cbuf_index, cbuf_offset, guest_handle, gpu_addr, vk_image, vk_image_view,
+                    buffer_size, pixel_format, view_type, descriptor_format, width, height,
+                    depth, base_mip, mip_count, base_layer, layer_count, view_flags,
+                    invalidation_tick, modification_tick, is_read, is_written));
     FlushSkyrimCaptureIfNeeded();
 }
 
@@ -969,14 +962,11 @@ void GPULogger::LogSkyrimDraw(u64 draw_sequence, const std::string& draw_info,
     if (!GPU::Logging::IsActive()) {
         return;
     }
-    const auto mono = std::chrono::duration_cast<std::chrono::microseconds>(
-        std::chrono::steady_clock::now().time_since_epoch());
-    const auto wall = std::chrono::duration_cast<std::chrono::milliseconds>(
-        std::chrono::system_clock::now().time_since_epoch()).count();
-    WriteToLog(fmt::format(
-        "[{}] [SkyrimDraw] wall_ms={} draw_seq={} {} shader_hashes=[{:#x},{:#x},{:#x},{:#x},{:#x},{:#x}]\n",
-        FormatTimestamp(mono), wall, draw_sequence, draw_info, shader_hashes[0], shader_hashes[1],
-        shader_hashes[2], shader_hashes[3], shader_hashes[4], shader_hashes[5]));
+    AppendSkyrimCaptureEvent(
+        "draw",
+        fmt::format("draw_seq={} {} shader_hashes=[{:#x},{:#x},{:#x},{:#x},{:#x},{:#x}]",
+                    draw_sequence, draw_info, shader_hashes[0], shader_hashes[1],
+                    shader_hashes[2], shader_hashes[3], shader_hashes[4], shader_hashes[5]));
     FlushSkyrimCaptureIfNeeded();
 }
 
@@ -1002,12 +992,8 @@ void GPULogger::LogSkyrimQueueSubmit(u64 tick, int result) {
     if (!GPU::Logging::IsActive()) {
         return;
     }
-    const auto mono = std::chrono::duration_cast<std::chrono::microseconds>(
-        std::chrono::steady_clock::now().time_since_epoch());
-    const auto wall = std::chrono::duration_cast<std::chrono::milliseconds>(
-        std::chrono::system_clock::now().time_since_epoch()).count();
-    WriteToLog(fmt::format("[{}] [SkyrimQueueSubmit] wall_ms={} tick={} vk_result={}\n",
-                           FormatTimestamp(mono), wall, tick, result));
+    AppendSkyrimCaptureEvent("queue_submit",
+                             fmt::format("tick={} vk_result={}", tick, result));
     FlushSkyrimCaptureIfNeeded();
 }
 
@@ -1015,17 +1001,13 @@ void GPULogger::LogSkyrimGpuComplete(u64 tick, const char* source) {
     if (!GPU::Logging::IsActive()) {
         return;
     }
-    const auto mono = std::chrono::duration_cast<std::chrono::microseconds>(
-        std::chrono::steady_clock::now().time_since_epoch());
-    const auto wall = std::chrono::duration_cast<std::chrono::milliseconds>(
-        std::chrono::system_clock::now().time_since_epoch()).count();
-    WriteToLog(fmt::format("[{}] [SkyrimGpuComplete] wall_ms={} tick={} source={}\n",
-                           FormatTimestamp(mono), wall, tick, source));
+    AppendSkyrimCaptureEvent("gpu_complete",
+                             fmt::format("tick={} source={}", tick, source));
     FlushSkyrimCaptureIfNeeded();
 }
 
 void GPULogger::FlushSkyrimCaptureIfNeeded() {
-    if ((++skyrim_capture_event_count % 32) != 0) {
+    if ((skyrim_capture_event_count.load(std::memory_order_relaxed) % 32) != 0) {
         return;
     }
     std::lock_guard lock(file_mutex);
@@ -1039,22 +1021,25 @@ void GPULogger::LogPipelineStateChange(const std::string& state_info) {
         return;
     }
 
-    // Store pipeline state for crash dumps
     {
         std::lock_guard lock(state_mutex);
         stored_pipeline_state = state_info;
     }
-
     if (current_level < LogLevel::Verbose) {
+        return;
+    }
+
+    if (state_info.find("pipeline_key_hash=") != std::string::npos &&
+        (state_info.find("0xd51dd8e22a73bdd4") != std::string::npos ||
+         state_info.find("0x331f0de4dc79b7ba") != std::string::npos)) {
+        AppendSkyrimCaptureEvent("pipeline", state_info);
         return;
     }
 
     const auto timestamp = std::chrono::duration_cast<std::chrono::microseconds>(
         std::chrono::steady_clock::now().time_since_epoch());
-
-    const auto log_entry =
-        fmt::format("[{}] [Pipeline] State change: {}\n", FormatTimestamp(timestamp), state_info);
-    WriteToLog(log_entry);
+    WriteToLog(fmt::format("[{}] [Pipeline] State change: {}\n",
+                           FormatTimestamp(timestamp), state_info));
 }
 
 void GPULogger::LogDriverDebugInfo(const std::string& debug_info) {
