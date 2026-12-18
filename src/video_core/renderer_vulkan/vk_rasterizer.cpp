@@ -1152,43 +1152,33 @@ void RasterizerVulkan::BindGraphicsUniformBuffer(size_t stage, u32 index, GPUVAd
     const std::array<u64, 6> shader_hashes = current_pipeline
         ? current_pipeline->ShaderHashes()
         : std::array<u64, 6>{};
-    // Exact fragment-hash gate; retain any vertex variant under this fragment family.
-    const bool main_scene_pipeline = shader_hashes[5] == 0x331f0de4dc79b7baULL;
-    if (main_scene_pipeline && stage == 0 && index == 1) {
+    // Emit only bind metadata for the exact target fragment families. Raw bytes are
+    // sampled once per actual draw by CaptureSkyrimConstantBuffers below.
+    const u64 fragment_hash = shader_hashes[5];
+    const bool gate_a = fragment_hash == 0x331f0de4dc79b7baULL;
+    const bool d51 = fragment_hash == 0xd51dd8e22a73bdd4ULL;
+    if (!gate_a && !d51) {
+        return;
+    }
+    if (gate_a && stage == 0 && index == 1) {
         if (const auto cpu_address = gpu_memory->GpuToCpuAddress(gpu_addr)) {
             GPU::Logging::GPULogger::GetInstance().SetSkyrimCB1Target(
                 gpu_addr, *cpu_address, skyrim_uniform_buffers[stage][index].generation);
         }
     }
-    const bool capture_slot = index == 5 || index == 15 ||
-                              (main_scene_pipeline &&
-                               (index == 1 || index == 3 || index == 4));
+
+    bool capture_slot = false;
+    if (gate_a) {
+        capture_slot = index == 2 || index == 1 || index == 3 ||
+                       index == 4 || index == 5 || index == 15;
+    } else if (d51) {
+        capture_slot = (stage == 0 && (index == 2 || index == 4 || index == 5 || index == 15)) ||
+                       (stage == 4 && (index == 2 || index == 5 || index == 14));
+    }
     if (!capture_slot) {
         return;
     }
 
-    if (main_scene_pipeline && index == 1) {
-        static std::mutex cb1_capture_mutex;
-        static std::unordered_map<GPUVAddr, std::chrono::steady_clock::time_point>
-            last_cb1_capture;
-        const auto now = std::chrono::steady_clock::now();
-        std::lock_guard lock(cb1_capture_mutex);
-        const auto it = last_cb1_capture.find(gpu_addr);
-        if (it != last_cb1_capture.end() &&
-            now - it->second < std::chrono::milliseconds(75)) {
-            return;
-        }
-        last_cb1_capture[gpu_addr] = now;
-    }
-
-    std::vector<u8> bytes;
-    bool read_ok = false;
-    const u32 max_capture_size = (main_scene_pipeline && index == 1) ? 32 : 4096;
-    if (size != 0 && size <= max_capture_size) {
-        bytes.resize(size);
-        gpu_memory->ReadBlock(gpu_addr, bytes.data(), size);
-        read_ok = true; // ReadBlock has no status return; this means the read was attempted.
-    }
     GPU::Logging::GPULogger::GetInstance().LogSkyrimConstantBufferBind(
         stage, index, gpu_addr, size, skyrim_uniform_buffers[stage][index].generation,
         shader_hashes);
