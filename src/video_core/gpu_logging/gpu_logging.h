@@ -274,6 +274,7 @@ private:
     struct SkyrimCB1UploadState {
         bool observed{};
         u64 upload_event_id{};
+        u64 binding_generation{};
         uintptr_t host_buffer{};
         u64 host_offset{};
         u64 source_buffer_cpu_address{};
