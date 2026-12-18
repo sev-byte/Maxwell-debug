@@ -222,6 +222,32 @@ public:
         return render_pass_key;
     }
 
+    [[nodiscard]] RenderPassKey RenderPassKeyFor(VkRenderPass active_render_pass) const noexcept;
+
+    [[nodiscard]] u32 NumResolveAttachments() const noexcept {
+        return num_resolve_attachments;
+    }
+
+    [[nodiscard]] const std::array<VkImage, 9>& ResolveImages() const noexcept {
+        return resolve_image_handles;
+    }
+
+    [[nodiscard]] const std::array<VkImageView, 9>& ResolveImageViews() const noexcept {
+        return resolve_image_view_handles;
+    }
+
+    [[nodiscard]] const std::array<VkFormat, 9>& ResolveFormats() const noexcept {
+        return resolve_image_formats;
+    }
+
+    [[nodiscard]] const std::array<VkExtent3D, 9>& ResolveExtents() const noexcept {
+        return resolve_image_extents;
+    }
+
+    [[nodiscard]] const std::array<VkImageAspectFlags, 9>& ResolveAspects() const noexcept {
+        return resolve_image_aspects;
+    }
+
     [[nodiscard]] VkRenderPass RenderPassVariant(u32 color_clear_mask, bool depth_stencil_clear,
                                                  u32 color_discard_mask,
                                                  bool depth_stencil_discard) const;
@@ -309,7 +335,13 @@ private:
     bool has_stencil{};
     bool is_rescaled{};
     std::array<VkImage, 9> resolve_shadow_images{};
+    std::array<VkImage, 9> resolve_image_handles{};
+    std::array<VkImageView, 9> resolve_image_view_handles{};
+    std::array<VkFormat, 9> resolve_image_formats{};
+    std::array<VkExtent3D, 9> resolve_image_extents{};
+    std::array<VkImageAspectFlags, 9> resolve_image_aspects{};
     u32 num_resolve_shadows = 0;
+    u32 num_resolve_attachments = 0;
     TextureCacheRuntime* runtime_ptr{nullptr};
     RenderPassKey render_pass_key{};
     RenderPassCache* render_pass_cache{nullptr};
