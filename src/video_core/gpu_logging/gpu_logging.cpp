@@ -638,6 +638,48 @@ void GPULogger::LogSkyrimCB1ReadPair(u64 draw_sequence, size_t stage, u64 gpu_ad
                     upload_available ? HexEncode(upload_bytes) : std::string{"unavailable"}));
 }
 
+void GPULogger::LogSkyrimCB2RawHandles(
+    u64 draw_sequence, size_t stage, u32 slot, u64 gpu_address, u64 binding_generation,
+    const std::array<u64, 3>& words, bool read_attempted) {
+    AppendSkyrimCaptureEvent(
+        "cb2_handles",
+        fmt::format("draw_seq={} stage={} slot={} gpu_va={:#x} binding_generation={} "
+                    "read_status={} word_0x20={:#x} word_0x28={:#x} word_0x90={:#x} "
+                    "resolution=raw_only_unresolved",
+                    draw_sequence, stage, slot, gpu_address, binding_generation,
+                    read_attempted ? "read_attempted_no_status_return" : "read_skipped",
+                    words[0], words[1], words[2]));
+}
+
+void GPULogger::LogSkyrimD51Annotations(u64 draw_sequence, std::span<const u8> cb15) {
+    if (!initialized || current_level == LogLevel::Off) {
+        return;
+    }
+    std::array<u32, 16> words{};
+    std::array<float, 16> values{};
+    const bool captured = cb15.size() >= 192;
+    if (captured) {
+        std::memcpy(words.data(), cb15.data() + 128, sizeof(words));
+        std::memcpy(values.data(), cb15.data() + 128, sizeof(values));
+    }
+    std::string raw_words;
+    std::string float_values;
+    for (size_t i = 0; i < words.size(); ++i) {
+        if (i != 0) {
+            raw_words += ",";
+            float_values += ",";
+        }
+        raw_words += fmt::format("{:#x}", words[i]);
+        float_values += fmt::format("{}", values[i]);
+    }
+    AppendSkyrimCaptureEvent(
+        "d51_vertex_matrix",
+        fmt::format("draw_seq={} source=vertex_CB15_vectors8_11 byte_offset=128 "
+                    "capture_status={} raw_u32=[{}] float_interpretation=[{}]",
+                    draw_sequence, captured ? "complete" : "incomplete_or_unavailable",
+                    raw_words, float_values));
+}
+
 void GPULogger::LogSkyrim331FAnnotations(u64 draw_sequence, std::span<const u8> cb1,
                                          std::span<const u8> cb5) {
     if (!initialized || current_level == LogLevel::Off) {
@@ -676,9 +718,20 @@ void GPULogger::LogSkyrim331FAnnotations(u64 draw_sequence, std::span<const u8> 
     }
     std::array<u32, 3> candle_raw{};
     std::array<float, 3> candle_float{};
+    bool candle_ratio_candidate = false;
+    float candle_green_ratio = 0.0f;
+    float candle_blue_ratio = 0.0f;
     if (cb5.size() >= 92) {
         std::memcpy(candle_raw.data(), cb5.data() + 80, sizeof(candle_raw));
         std::memcpy(candle_float.data(), cb5.data() + 80, sizeof(candle_float));
+        if (std::isfinite(candle_float[0]) && std::isfinite(candle_float[1]) &&
+            std::isfinite(candle_float[2]) && candle_float[0] > 0.0f) {
+            candle_green_ratio = candle_float[1] / candle_float[0];
+            candle_blue_ratio = candle_float[2] / candle_float[0];
+            candle_ratio_candidate =
+                std::abs(candle_green_ratio - 0.804f) <= 0.025f &&
+                std::abs(candle_blue_ratio - 0.463f) <= 0.025f;
+        }
     }
     const std::span<const u8> cb5_vectors16_29 =
         cb5.size() >= 480 ? cb5.subspan(256, 224) : std::span<const u8>{};
@@ -692,12 +745,26 @@ void GPULogger::LogSkyrim331FAnnotations(u64 draw_sequence, std::span<const u8> 
                     "loop_offsets={} B_w=not_read "
                     "cb5_80_84_88_raw=[{:#x},{:#x},{:#x}] "
                     "cb5_80_84_88_float=[{},{},{}] "
-                    "candle_positive_control=not_identified",
+                    "candle_ratio_candidate={} candle_green_ratio={} candle_blue_ratio={} "
+                    "candle_positive_control=not_validated_without_known_candle_draw",
                     draw_sequence, cb1_words[0], cb1_words[1], cb1_words[2],
                     cb1_words[3], matched, cb5_vectors16_29.size(),
                     HexEncode(cb5_vectors16_29), loop_bound_bits, loop_bound,
                     loop_trip_count, offsets, candle_raw[0], candle_raw[1],
-                    candle_raw[2], candle_float[0], candle_float[1], candle_float[2]));
+                    candle_raw[2], candle_float[0], candle_float[1], candle_float[2],
+                    candle_ratio_candidate, candle_green_ratio, candle_blue_ratio));
+}
+
+void GPULogger::LogSkyrimConstantBufferBind(size_t stage, u32 index, u64 gpu_address,
+                                            u32 size, u64 binding_generation,
+                                            const std::array<u64, 6>& shader_hashes) {
+    AppendSkyrimCaptureEvent(
+        "cb_bind",
+        fmt::format("stage={} slot={} gpu_va={:#x} bound_size={} binding_generation={} "
+                    "shader_hashes=[{:#x},{:#x},{:#x},{:#x},{:#x},{:#x}]",
+                    stage, index, gpu_address, size, binding_generation,
+                    shader_hashes[0], shader_hashes[1], shader_hashes[2],
+                    shader_hashes[3], shader_hashes[4], shader_hashes[5]));
 }
 
 void GPULogger::LogSkyrimRuntimeShader(u64 guest_shader_hash, const char* stage,
