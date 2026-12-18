@@ -7,6 +7,8 @@
 #pragma once
 
 #include <algorithm>
+#include <type_traits>
+#include <cstdint>
 #include <memory>
 #include <numeric>
 
@@ -974,6 +976,13 @@ void BufferCache<P>::BindHostGraphicsUniformBuffer(size_t stage, u32 index, u32 
         // Stream buffer path to avoid stalling on non-Nvidia drivers or Vulkan
         const std::span<u8> span = runtime.BindMappedUniformBuffer(stage, binding_index, size);
         device_memory.ReadBlockUnsafe(device_addr, span.data(), size);
+        if constexpr (requires {
+                          runtime.ObserveSkyrimCB1UniformUpload(device_addr,
+                                                                std::span<const u8>{});
+                      }) {
+            runtime.ObserveSkyrimCB1UniformUpload(
+                device_addr, std::span<const u8>(span.data(), span.size()));
+        }
         return;
     }
     // Classic cached path
@@ -1829,6 +1838,23 @@ void BufferCache<P>::ImmediateUploadMemory([[maybe_unused]] Buffer& buffer,
                 device_memory.ReadBlockUnsafe(device_addr, immediate_buffer.data(), copy.size);
                 upload_span = immediate_buffer.subspan(0, copy.size);
             }
+            if constexpr (requires {
+                              runtime.ObserveSkyrimCB1Upload(
+                                  device_addr, std::span<const u8>{}, uintptr_t{}, u64{}, u64{});
+                          }) {
+                uintptr_t host_buffer = 0;
+                if constexpr (requires { buffer.Handle(); }) {
+                    const auto handle = buffer.Handle();
+                    if constexpr (std::is_pointer_v<decltype(handle)>) {
+                        host_buffer = reinterpret_cast<uintptr_t>(handle);
+                    } else {
+                        host_buffer = static_cast<uintptr_t>(handle);
+                    }
+                }
+                runtime.ObserveSkyrimCB1Upload(
+                    device_addr, upload_span, host_buffer, copy.dst_offset,
+                    static_cast<u64>(buffer.CpuAddr()));
+            }
             buffer.ImmediateUpload(copy.dst_offset, upload_span);
         }
     }
@@ -1845,6 +1871,23 @@ void BufferCache<P>::MappedUploadMemory([[maybe_unused]] Buffer& buffer,
             u8* const src_pointer = staging_pointer.data() + copy.src_offset;
             const DAddr device_addr = buffer.CpuAddr() + copy.dst_offset;
             device_memory.ReadBlockUnsafe(device_addr, src_pointer, copy.size);
+            if constexpr (requires {
+                              runtime.ObserveSkyrimCB1Upload(
+                                  device_addr, std::span<const u8>{}, uintptr_t{}, u64{}, u64{});
+                          }) {
+                uintptr_t host_buffer = 0;
+                if constexpr (requires { buffer.Handle(); }) {
+                    const auto handle = buffer.Handle();
+                    if constexpr (std::is_pointer_v<decltype(handle)>) {
+                        host_buffer = reinterpret_cast<uintptr_t>(handle);
+                    } else {
+                        host_buffer = static_cast<uintptr_t>(handle);
+                    }
+                }
+                runtime.ObserveSkyrimCB1Upload(
+                    device_addr, std::span<const u8>(src_pointer, copy.size),
+                    host_buffer, copy.dst_offset, static_cast<u64>(buffer.CpuAddr()));
+            }
             // Apply the staging offset
             copy.src_offset += upload_staging.offset;
         }
